@@ -3,7 +3,7 @@
     package="com.android.server.tv.watchdogservice.tests"
     android:sharedUserId="android.uid.system">
 
-    <application>
+    <application android:debuggable="true">
         <uses-library android:name="android.test.runner" />
     </application>
 

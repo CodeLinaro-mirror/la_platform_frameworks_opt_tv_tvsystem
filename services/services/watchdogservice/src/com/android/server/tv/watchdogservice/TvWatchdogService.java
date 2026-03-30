@@ -45,11 +45,6 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
 import android.media.tv.flags.Flags;
-import com.android.tv.tvservices.client.watchdog.IResourceOveruseListener;
-import com.android.tv.tvservices.client.watchdog.ITvWatchdogService;
-import com.android.tv.tvservices.client.watchdog.PackageKillableState;
-import com.android.tv.tvservices.client.watchdog.ResourceOveruseConfiguration;
-import com.android.tv.tvservices.client.watchdog.ResourceOveruseStats;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -65,13 +60,18 @@ import android.util.SparseArray;
 import android.util.proto.ProtoOutputStream;
 import android.view.Display;
 
-import com.android.tv.resources.R;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.util.IndentingPrintWriter;
 import com.android.server.LocalServices;
 import com.android.server.SystemService;
 import com.android.server.utils.Slogf;
+import com.android.tv.resources.R;
+import com.android.tv.tvservices.client.watchdog.IResourceOveruseListener;
+import com.android.tv.tvservices.client.watchdog.ITvWatchdogService;
+import com.android.tv.tvservices.client.watchdog.PackageKillableState;
+import com.android.tv.tvservices.client.watchdog.ResourceOveruseConfiguration;
+import com.android.tv.tvservices.client.watchdog.ResourceOveruseStats;
 
 import java.io.File;
 import java.io.FileDescriptor;
@@ -775,11 +775,6 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     }
 
     public class TvWatchdogServiceInternal {
-        public void setOveruseHandlingDelay(long millis) {
-            mContext.enforceCallingOrSelfPermission(PERMISSION_CONTROL_TV_WATCHDOG_CONFIG, TAG);
-            if (mIoOveruseHandler != null) mIoOveruseHandler.setOveruseHandlingDelay(millis);
-        }
-
         public boolean performResourceOveruseKill(String packageName, @UserIdInt int userId) {
             mContext.enforceCallingOrSelfPermission(PERMISSION_CONTROL_TV_WATCHDOG_CONFIG, TAG);
             return (mIoOveruseHandler != null)
@@ -946,11 +941,6 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     }
 
     private class TvWatchdogServiceInternalStub extends TvWatchdogServiceInternal {
-        @Override
-        public void setOveruseHandlingDelay(long millis) {
-            // No-op
-        }
-
         @Override
         public boolean performResourceOveruseKill(String packageName, int userId) {
             return false; // Safe default
