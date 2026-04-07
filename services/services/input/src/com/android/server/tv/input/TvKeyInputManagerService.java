@@ -79,6 +79,9 @@ public class TvKeyInputManagerService extends SystemService {
     private long mLastValidInputTime = 0;
 
     @GuardedBy("mLock")
+    private long mLastNewWindowTime = 0;
+
+    @GuardedBy("mLock")
     private int mCumulativeVolumeCount = 0;
 
     @GuardedBy("mLock")
@@ -167,11 +170,12 @@ public class TvKeyInputManagerService extends SystemService {
 
             synchronized (mLock) {
                 long now = getCurrentTimeMillis();
-                if (now - mLastValidInputTime >= VALIDATION_WINDOW_MS) {
+                if (now - mLastNewWindowTime >= VALIDATION_WINDOW_MS) {
                     mCumulativeVolumeCount = 0;
                     mLastVolumeDirection = VolumeEventType.UNDEFINED;
                     mStashedVolumeDirection = VolumeEventType.UNDEFINED;
                     mStashedVolumeCount = 0;
+                    mLastNewWindowTime = now;
                 }
                 mLastValidInputTime = now;
             }
@@ -233,9 +237,7 @@ public class TvKeyInputManagerService extends SystemService {
                     mStashedVolumeCount = 0;
                     return;
                 }
-                // Valid volume event, extend the window to capture continuous interaction.
                 mLastValidInputTime = now;
-
 
                 // Infer volume change and direction from the intent
                 if (AudioManager.ACTION_VOLUME_CHANGED.equals(action)) {
@@ -264,6 +266,21 @@ public class TvKeyInputManagerService extends SystemService {
 
                 if (type == VolumeEventType.UNDEFINED) {
                     if (DEBUG) Log.v(TAG, "Volume event type is UNDEFINED. Ignoring.");
+                    return;
+                }
+
+                boolean isNewWindow = (now - mLastNewWindowTime >= VALIDATION_WINDOW_MS);
+
+                if (isNewWindow && mLastVolumeDirection != VolumeEventType.UNDEFINED) {
+                    if (DEBUG) Log.v(TAG, "Window expired. Flushing pending broadcast.");
+                    mHandler.removeCallbacks(mBroadcastRunnable);
+
+                    flushRegType = mLastVolumeDirection;
+                    flushRegCount = mCumulativeVolumeCount;
+                    requiresFlush = true;
+
+                    mLastVolumeDirection = VolumeEventType.UNDEFINED;
+                    mCumulativeVolumeCount = 0;
                 }
 
                 if (type == VolumeEventType.MUTE || type == VolumeEventType.UNMUTE) {
@@ -283,8 +300,6 @@ public class TvKeyInputManagerService extends SystemService {
                     }
 
                     // Resolve Volume down key press to zero edge case
-                    // See detailed docs for this edge case at:
-                    // http://docs/document/d/1mST2VS0dpsMAaISt3ANgwXgIaLNoCRcoUf7ELVh1tcs
                     if ((mLastVolumeDirection == VolumeEventType.UP
                             || mLastVolumeDirection == VolumeEventType.DOWN)
                             && mHandler.hasCallbacks(mBroadcastRunnable)) {
@@ -297,8 +312,7 @@ public class TvKeyInputManagerService extends SystemService {
                     int streamType = intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1);
                     if (streamType != AudioManager.STREAM_MUSIC) {
                         if (DEBUG) {
-                            Log.v(TAG,
-                                    "Ignoring volume event for stream type: " + streamType);
+                            Log.v(TAG, "Ignoring volume event for stream type: " + streamType);
                         }
                         return;
                     }
@@ -338,15 +352,8 @@ public class TvKeyInputManagerService extends SystemService {
                                 }
                             } else {
                                 // Direction changed from stash. Broadcast stash first.
-                                mLastVolumeDirection = mStashedVolumeDirection;
-                                mCumulativeVolumeCount = mStashedVolumeCount;
-                                mStashedVolumeDirection = VolumeEventType.UNDEFINED;
-                                mStashedVolumeCount = 0;
-
-                                // plan to broadcastVolumeEvent();
-                                flushRegType = mLastVolumeDirection;
-                                flushRegCount = mCumulativeVolumeCount;
-                                mLastVolumeDirection = VolumeEventType.UNDEFINED;
+                                flushRegType = mStashedVolumeDirection;
+                                flushRegCount = mStashedVolumeCount;
                                 requiresFlush = true;
 
                                 // Reset state for new direction
@@ -362,47 +369,55 @@ public class TvKeyInputManagerService extends SystemService {
                         }
                     }
 
-                    if (type == mLastVolumeDirection) {
-                        mCumulativeVolumeCount += 1;
-                        if (DEBUG) {
-                            Log.v(TAG, "Accumulating volume change: Type=" + type + ", Count="
-                                    + mCumulativeVolumeCount);
-                        }
-                        // Schedule broadcast for coalescing
+                    // Direction change check
+                    if (mLastVolumeDirection != VolumeEventType.UNDEFINED
+                            && type != mLastVolumeDirection) {
+                        if (DEBUG) Log.v(TAG, "Direction changed. Flushing pending broadcast.");
                         mHandler.removeCallbacks(mBroadcastRunnable);
-                        mHandler.postDelayed(mBroadcastRunnable, VALIDATION_WINDOW_MS);
-                    } else {
-                        // Direction changed or first event
-                        // If there was a pending broadcast for the previous direction,
-                        // send it immediately
-                        if (mHandler.hasCallbacks(mBroadcastRunnable)) {
-                            if (DEBUG) Log.v(TAG, "Direction changed. Flushing pending broadcast.");
-                            mHandler.removeCallbacks(mBroadcastRunnable);
 
-                            if (mStashedVolumeDirection != VolumeEventType.UNDEFINED) {
-                                flushStashedType = mStashedVolumeDirection;
-                                flushStashedCount = mStashedVolumeCount;
-                                mStashedVolumeDirection = VolumeEventType.UNDEFINED;
-                                mStashedVolumeCount = 0;
-                            }
-
-                            // plan to  broadcastVolumeEvent();
-                            flushRegType = mLastVolumeDirection;
-                            flushRegCount = mCumulativeVolumeCount;
-                            mLastVolumeDirection = VolumeEventType.UNDEFINED;
-                            requiresFlush = true;
+                        if (mStashedVolumeDirection != VolumeEventType.UNDEFINED) {
+                            flushStashedType = mStashedVolumeDirection;
+                            flushStashedCount = mStashedVolumeCount;
+                            mStashedVolumeDirection = VolumeEventType.UNDEFINED;
+                            mStashedVolumeCount = 0;
                         }
 
-                        // Start new accumulation for the new direction
+                        flushRegType = mLastVolumeDirection;
+                        flushRegCount = mCumulativeVolumeCount;
+                        requiresFlush = true;
+
+                        mLastVolumeDirection = VolumeEventType.UNDEFINED;
+                        mCumulativeVolumeCount = 0;
+                        isNewWindow = true; // Start a new window for the new direction
+                    }
+
+                    if (isNewWindow || mLastVolumeDirection == VolumeEventType.UNDEFINED) {
+                        if (isNewWindow) {
+                            // To handle the next second of a long press (T=1000 to T=2000),
+                            // we must explicitly move the anchor to T=1000
+                            mLastNewWindowTime = now;
+                        }
+                        // Start a new fixed VALIDATION_WINDOW_MS window anchored to keypress
                         mCumulativeVolumeCount = 1;
                         mLastVolumeDirection = type;
+                        long delay = Math.max(0, mLastNewWindowTime + VALIDATION_WINDOW_MS - now);
                         if (DEBUG) {
-                            Log.v(TAG, "Starting new volume accumulation: Type=" + type + ", Count="
-                                    + mCumulativeVolumeCount);
+                            Log.v(TAG, "Starting new fixed volume window: Type=" + type
+                                    + " with delay=" + delay);
                         }
-
-                        // Schedule broadcast for the new direction
-                        mHandler.postDelayed(mBroadcastRunnable, VALIDATION_WINDOW_MS);
+                        mHandler.removeCallbacks(mBroadcastRunnable);
+                        mHandler.postDelayed(mBroadcastRunnable, delay);
+                    } else {
+                        // Within current fixed window, just increment count
+                        mCumulativeVolumeCount++;
+                        if (DEBUG) {
+                            Log.v(TAG, "Incrementing volume count: " + mCumulativeVolumeCount);
+                        }
+                        if (!mHandler.hasCallbacks(mBroadcastRunnable)) {
+                            long delay = Math.max(0,
+                                    mLastNewWindowTime + VALIDATION_WINDOW_MS - now);
+                            mHandler.postDelayed(mBroadcastRunnable, delay);
+                        }
                     }
                 }
             }
@@ -598,6 +613,7 @@ public class TvKeyInputManagerService extends SystemService {
             }
             synchronized (mLock) {
                 writer.printf(" mLastValidInputTime: %d\n", mLastValidInputTime);
+                writer.printf(" mLastNewWindowTime: %d\n", mLastNewWindowTime);
                 writer.printf(" mCumulativeVolumeCount: %d\n", mCumulativeVolumeCount);
                 writer.printf(" mLastVolumeDirection: %d\n", mLastVolumeDirection);
                 writer.printf(" mStashedVolumeDirection: %d\n", mStashedVolumeDirection);

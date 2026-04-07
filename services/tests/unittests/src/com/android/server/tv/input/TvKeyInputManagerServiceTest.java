@@ -154,14 +154,15 @@ public class TvKeyInputManagerServiceTest {
         mTestLooper.moveTimeForward(VALIDATION_WINDOW_MS + 10);
         mTestLooper.dispatchAll();
 
-        verify(mCallback).onVolumeChangeEvent(VolumeEventType.UP, 5);
+        verify(mCallback).onVolumeChangeEvent(VolumeEventType.UP, 1);
     }
 
     @Test
-    public void testLatchLogic_Expired() throws Exception {
+    public void testCleanEventStartsNewWindow() throws Exception {
         mKeyListener.onKeyEventActivity();
 
         ((TestableTvKeyInputManagerService) mService).advanceTime(VALIDATION_WINDOW_MS + 100);
+        mKeyListener.onKeyEventActivity(); // This starts the new window at T=1001100
 
         Intent intent = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
         intent.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 10);
@@ -169,22 +170,71 @@ public class TvKeyInputManagerServiceTest {
         intent.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
         mVolumeReceiver.onReceive(mContext, intent);
 
+        mTestLooper.moveTimeForward(VALIDATION_WINDOW_MS + 10);
+        mTestLooper.dispatchAll();
+
+        verify(mCallback).onVolumeChangeEvent(VolumeEventType.UP, 1);
+    }
+
+    @Test
+    public void testExternalVolumeEventDropped() throws Exception {
+        Intent intent = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
+        intent.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 10);
+        intent.putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, 15);
+        intent.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
+        mVolumeReceiver.onReceive(mContext, intent);
+
+        mTestLooper.moveTimeForward(VALIDATION_WINDOW_MS + 10);
         mTestLooper.dispatchAll();
 
         verify(mCallback, never()).onVolumeChangeEvent(anyInt(), anyInt());
     }
 
     @Test
-    public void testExternalSuppression() throws Exception {
-        Intent intent = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
-        intent.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 10);
-        intent.putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, 15);
-        intent.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
-        mVolumeReceiver.onReceive(mContext, intent);
+    public void testFixedTimeWindow() throws Exception {
+        mKeyListener.onKeyEventActivity();
 
+        // Event 1 at t=0
+        Intent intent1 = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
+        intent1.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 10);
+        intent1.putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, 11);
+        intent1.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
+        mVolumeReceiver.onReceive(mContext, intent1);
+
+        // Event 2 at t=500
+        ((TestableTvKeyInputManagerService) mService).advanceTime(500);
+        Intent intent2 = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
+        intent2.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 11);
+        intent2.putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, 12);
+        intent2.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
+        mVolumeReceiver.onReceive(mContext, intent2);
+
+        // Event 3 at t=900
+        ((TestableTvKeyInputManagerService) mService).advanceTime(400);
+        Intent intent3 = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
+        intent3.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 12);
+        intent3.putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, 13);
+        intent3.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
+        mVolumeReceiver.onReceive(mContext, intent3);
+
+        // Advance looper to 1000ms. The first 3 events should be broadcast.
+        mTestLooper.moveTimeForward(1000);
         mTestLooper.dispatchAll();
+        verify(mCallback).onVolumeChangeEvent(VolumeEventType.UP, 3);
 
-        verify(mCallback, never()).onVolumeChangeEvent(anyInt(), anyInt());
+        // Event 4 at t=1100
+        ((TestableTvKeyInputManagerService) mService).advanceTime(200);
+        mKeyListener.onKeyEventActivity(); // Refresh validation
+        Intent intent4 = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
+        intent4.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 13);
+        intent4.putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, 14);
+        intent4.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
+        mVolumeReceiver.onReceive(mContext, intent4);
+
+        // Advance looper by another 1000ms
+        mTestLooper.moveTimeForward(1000);
+        mTestLooper.dispatchAll();
+        verify(mCallback).onVolumeChangeEvent(VolumeEventType.UP, 1);
     }
 
     @Test
@@ -222,13 +272,21 @@ public class TvKeyInputManagerServiceTest {
 
     @Test
     public void testRapidMuteToggling() throws Exception {
+        Intent intentSetup = new Intent(AudioManager.ACTION_VOLUME_CHANGED);
+        intentSetup.putExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, 10);
+        intentSetup.putExtra(AudioManager.EXTRA_PREV_VOLUME_STREAM_VALUE, 9);
         mKeyListener.onKeyEventActivity();
+        mVolumeReceiver.onReceive(mContext, intentSetup);
 
+        mTestLooper.dispatchAll();
+
+        mKeyListener.onKeyEventActivity();
         Intent intentMute = new Intent(AudioManager.STREAM_MUTE_CHANGED_ACTION);
         intentMute.putExtra(AudioManager.EXTRA_STREAM_VOLUME_MUTED, true);
         intentMute.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
         mVolumeReceiver.onReceive(mContext, intentMute);
 
+        mKeyListener.onKeyEventActivity();
         Intent intentUnmute = new Intent(AudioManager.STREAM_MUTE_CHANGED_ACTION);
         intentUnmute.putExtra(AudioManager.EXTRA_STREAM_VOLUME_MUTED, false);
         intentUnmute.putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC);
@@ -435,6 +493,6 @@ public class TvKeyInputManagerServiceTest {
         mTestLooper.dispatchAll();
 
         verify(mCallback, never()).onVolumeChangeEvent(VolumeEventType.UNMUTE, 1);
-        verify(mCallback).onVolumeChangeEvent(VolumeEventType.UP, 5);
+        verify(mCallback).onVolumeChangeEvent(VolumeEventType.UP, 2);
     }
 }
