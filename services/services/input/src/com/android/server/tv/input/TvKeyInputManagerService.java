@@ -236,7 +236,6 @@ public class TvKeyInputManagerService extends SystemService {
                 // Valid volume event, extend the window to capture continuous interaction.
                 mLastValidInputTime = now;
 
-                int change = 0;
 
                 // Infer volume change and direction from the intent
                 if (AudioManager.ACTION_VOLUME_CHANGED.equals(action)) {
@@ -250,10 +249,8 @@ public class TvKeyInputManagerService extends SystemService {
                         mLastVolumeLevel = newVol;
                         if (newVol > oldVol) {
                             type = VolumeEventType.UP;
-                            change = newVol - oldVol;
                         } else if (newVol < oldVol) {
                             type = VolumeEventType.DOWN;
-                            change = oldVol - newVol;
                         }
                     }
                 } else if (AudioManager.STREAM_MUTE_CHANGED_ACTION.equals(action)) {
@@ -263,10 +260,6 @@ public class TvKeyInputManagerService extends SystemService {
                         Log.v(TAG, "Mute change: muted=" + isMuted);
                     }
                     type = isMuted ? VolumeEventType.MUTE : VolumeEventType.UNMUTE;
-
-                    // onVolumeChangeEvent(in VolumeEventType type, int count) for MUTE/UNMUTE
-                    // always count 1
-                    change = 1;
                 }
 
                 if (type == VolumeEventType.UNDEFINED) {
@@ -370,7 +363,7 @@ public class TvKeyInputManagerService extends SystemService {
                     }
 
                     if (type == mLastVolumeDirection) {
-                        mCumulativeVolumeCount += change;
+                        mCumulativeVolumeCount += 1;
                         if (DEBUG) {
                             Log.v(TAG, "Accumulating volume change: Type=" + type + ", Count="
                                     + mCumulativeVolumeCount);
@@ -401,7 +394,7 @@ public class TvKeyInputManagerService extends SystemService {
                         }
 
                         // Start new accumulation for the new direction
-                        mCumulativeVolumeCount = change;
+                        mCumulativeVolumeCount = 1;
                         mLastVolumeDirection = type;
                         if (DEBUG) {
                             Log.v(TAG, "Starting new volume accumulation: Type=" + type + ", Count="
