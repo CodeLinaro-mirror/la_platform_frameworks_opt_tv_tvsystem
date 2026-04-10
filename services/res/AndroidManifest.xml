@@ -29,6 +29,12 @@
     <permission android:name="com.android.tv.permission.CONTROL_TV_WATCHDOG_CONFIG"
         android:protectionLevel="signature|privileged" />
 
+    <!-- Permission required to read private sensors for TV
+     <p>Not for use by third-party applications.</p>
+     @hide -->
+    <permission android:name="com.android.tv.permission.READ_PRIVATE_SENSORS"
+        android:protectionLevel="signature|privileged" />
+
     <application
         android:directBootAware="true"
         android:hasCode="false">
