@@ -271,6 +271,50 @@ public class TvKeyInputManagerService extends SystemService {
 
                 boolean isNewWindow = (now - mLastNewWindowTime >= VALIDATION_WINDOW_MS);
 
+                // If we receive a volume change event, and there is a pending MUTE/UNMUTE
+                // event, it means the MUTE/UNMUTE was likely a side effect of the volume
+                // change (e.g. unmuting when volume up from 0).
+                // In this case, we should cancel the pending MUTE/UNMUTE broadcast and
+                // proceed with the volume change.
+                if (type == VolumeEventType.UP || type == VolumeEventType.DOWN) {
+                    if ((mLastVolumeDirection == VolumeEventType.MUTE
+                            || mLastVolumeDirection == VolumeEventType.UNMUTE)
+                            && mHandler.hasCallbacks(mBroadcastRunnable)) {
+                        if (DEBUG) {
+                            Log.v(TAG, "Cancelling pending MUTE/UNMUTE side effect");
+                        }
+                        mHandler.removeCallbacks(mBroadcastRunnable);
+
+                        if (mStashedVolumeDirection != VolumeEventType.UNDEFINED) {
+                            if (mStashedVolumeDirection == type) {
+                                // Restore stash
+                                mLastVolumeDirection = mStashedVolumeDirection;
+                                mCumulativeVolumeCount = mStashedVolumeCount;
+                                if (DEBUG) {
+                                    Log.v(TAG, "Restored stashed volume event: Type="
+                                            + mLastVolumeDirection + ", Count="
+                                            + mCumulativeVolumeCount);
+                                }
+                            } else {
+                                // Direction changed from stash. Broadcast stash first.
+                                flushRegType = mStashedVolumeDirection;
+                                flushRegCount = mStashedVolumeCount;
+                                requiresFlush = true;
+
+                                // Reset state for new direction
+                                mCumulativeVolumeCount = 0;
+                                mLastVolumeDirection = VolumeEventType.UNDEFINED;
+                            }
+                            // Clear stash if it was restored
+                            mStashedVolumeDirection = VolumeEventType.UNDEFINED;
+                            mStashedVolumeCount = 0;
+                        } else {
+                            mCumulativeVolumeCount = 0;
+                            mLastVolumeDirection = VolumeEventType.UNDEFINED;
+                        }
+                    }
+                }
+
                 if (isNewWindow && mLastVolumeDirection != VolumeEventType.UNDEFINED) {
                     if (DEBUG) Log.v(TAG, "Window expired. Flushing pending broadcast.");
                     mHandler.removeCallbacks(mBroadcastRunnable);
@@ -325,50 +369,6 @@ public class TvKeyInputManagerService extends SystemService {
                     mHandler.postDelayed(mBroadcastRunnable, MUTE_DEBOUNCE_MS);
 
                 } else {
-                    // If we receive a volume change event, and there is a pending MUTE/UNMUTE
-                    // event, it means the MUTE/UNMUTE was likely a side effect of the volume
-                    // change (e.g. unmuting when volume up from 0).
-                    // In this case, we should cancel the pending MUTE/UNMUTE broadcast and
-                    // proceed with the volume change.
-                    if ((mLastVolumeDirection == VolumeEventType.MUTE
-                            || mLastVolumeDirection == VolumeEventType.UNMUTE)
-                            && mHandler.hasCallbacks(mBroadcastRunnable)) {
-                        if (DEBUG) {
-                            Log.v(TAG,
-                                    "Cancelling pending MUTE/UNMUTE event due to incoming volume "
-                                            + "change");
-                        }
-                        mHandler.removeCallbacks(mBroadcastRunnable);
-
-                        if (mStashedVolumeDirection != VolumeEventType.UNDEFINED) {
-                            if (mStashedVolumeDirection == type) {
-                                // Restore stash
-                                mLastVolumeDirection = mStashedVolumeDirection;
-                                mCumulativeVolumeCount = mStashedVolumeCount;
-                                if (DEBUG) {
-                                    Log.v(TAG, "Restored stashed volume event: Type="
-                                            + mLastVolumeDirection + ", Count="
-                                            + mCumulativeVolumeCount);
-                                }
-                            } else {
-                                // Direction changed from stash. Broadcast stash first.
-                                flushRegType = mStashedVolumeDirection;
-                                flushRegCount = mStashedVolumeCount;
-                                requiresFlush = true;
-
-                                // Reset state for new direction
-                                mCumulativeVolumeCount = 0;
-                                mLastVolumeDirection = VolumeEventType.UNDEFINED;
-                            }
-                            // Clear stash if it was restored
-                            mStashedVolumeDirection = VolumeEventType.UNDEFINED;
-                            mStashedVolumeCount = 0;
-                        } else {
-                            mCumulativeVolumeCount = 0;
-                            mLastVolumeDirection = VolumeEventType.UNDEFINED;
-                        }
-                    }
-
                     // Direction change check
                     if (mLastVolumeDirection != VolumeEventType.UNDEFINED
                             && type != mLastVolumeDirection) {
