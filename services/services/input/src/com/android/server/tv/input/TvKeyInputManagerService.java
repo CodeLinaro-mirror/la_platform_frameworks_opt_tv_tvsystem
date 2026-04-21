@@ -23,6 +23,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.hardware.input.InputManager;
 import android.hardware.input.InputManager.KeyEventActivityListener;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.IBinder;
@@ -39,6 +42,7 @@ import com.android.server.SystemService;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -52,6 +56,8 @@ public class TvKeyInputManagerService extends SystemService {
      * {@link onKeyEventActivity} is received from {@link InputManager}
      */
     private static final long VALIDATION_WINDOW_MS = 1000;
+
+    private static final long ADJUSTED_VALIDATION_WINDOW_MS = 1500;
 
     /**
      * The duration (in milliseconds) to debounce MUTE/UNMUTE events
@@ -71,7 +77,28 @@ public class TvKeyInputManagerService extends SystemService {
     private final Executor mExecutor;
     private InputManager mInputManager;
     private ActivityManager mActivityManager;
+    private AudioManager mAudioManager;
     private boolean mIsListeningToInputManager = false;
+
+    private long getValidationWindowMs() {
+        if (mAudioManager != null) {
+            AudioAttributes attributes = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build();
+            List<AudioDeviceAttributes> devices = mAudioManager.getDevicesForAttributes(attributes);
+            for (AudioDeviceAttributes device : devices) {
+                if (device.getType() == AudioDeviceInfo.TYPE_HDMI_ARC
+                        || device.getType() == AudioDeviceInfo.TYPE_HDMI_EARC) {
+                    Log.d(TAG,
+                            "HDMI_ARC device enabled and in use, using "
+                                    + "ADJUSTING_VALIDATION_WINDOW: "
+                                    + ADJUSTED_VALIDATION_WINDOW_MS);
+                    return ADJUSTED_VALIDATION_WINDOW_MS;
+                }
+            }
+        }
+        return VALIDATION_WINDOW_MS;
+    }
 
     private final Object mLock = new Object();
 
@@ -118,9 +145,9 @@ public class TvKeyInputManagerService extends SystemService {
         Log.i(TAG, "Starting TV Input Manager Service");
         mInputManager = getContext().getSystemService(InputManager.class);
         mActivityManager = getContext().getSystemService(ActivityManager.class);
-        AudioManager audioManager = getContext().getSystemService(AudioManager.class);
-        if (audioManager != null) {
-            mLastVolumeLevel = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        mAudioManager = getContext().getSystemService(AudioManager.class);
+        if (mAudioManager != null) {
+            mLastVolumeLevel = mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
         }
         publishBinderService(ITvKeyInputManagerService.NAME, mBinderService);
     }
@@ -170,7 +197,8 @@ public class TvKeyInputManagerService extends SystemService {
 
             synchronized (mLock) {
                 long now = getCurrentTimeMillis();
-                if (now - mLastNewWindowTime >= VALIDATION_WINDOW_MS) {
+                long validationWindowMs = getValidationWindowMs();
+                if (now - mLastNewWindowTime >= validationWindowMs) {
                     mCumulativeVolumeCount = 0;
                     mLastVolumeDirection = VolumeEventType.UNDEFINED;
                     mStashedVolumeDirection = VolumeEventType.UNDEFINED;
@@ -218,6 +246,7 @@ public class TvKeyInputManagerService extends SystemService {
         public void onReceive(Context context, Intent intent) {
             final String action = intent.getAction();
             final long now = getCurrentTimeMillis();
+            final long validationWindowMs = getValidationWindowMs();
             int type = VolumeEventType.UNDEFINED;
 
             if (DEBUG) Log.v(TAG, "VolumeBroadcastReceiver received action: " + action);
@@ -229,16 +258,6 @@ public class TvKeyInputManagerService extends SystemService {
             boolean requiresFlush = false;
 
             synchronized (mLock) {
-                if (now - mLastValidInputTime >= VALIDATION_WINDOW_MS) {
-                    if (DEBUG) Log.v(TAG, "Validation window expired. Ignoring volume event.");
-                    mCumulativeVolumeCount = 0;
-                    mLastVolumeDirection = VolumeEventType.UNDEFINED;
-                    mStashedVolumeDirection = VolumeEventType.UNDEFINED;
-                    mStashedVolumeCount = 0;
-                    return;
-                }
-                mLastValidInputTime = now;
-
                 // Infer volume change and direction from the intent
                 if (AudioManager.ACTION_VOLUME_CHANGED.equals(action)) {
                     int newVol = intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, -1);
@@ -264,12 +283,25 @@ public class TvKeyInputManagerService extends SystemService {
                     type = isMuted ? VolumeEventType.MUTE : VolumeEventType.UNMUTE;
                 }
 
+                if (now - mLastValidInputTime >= validationWindowMs) {
+                    if (mLastVolumeDirection == VolumeEventType.UNDEFINED
+                            || type != mLastVolumeDirection) {
+                        if (DEBUG) Log.v(TAG, "Validation window expired. Ignoring volume event.");
+                        mCumulativeVolumeCount = 0;
+                        mLastVolumeDirection = VolumeEventType.UNDEFINED;
+                        mStashedVolumeDirection = VolumeEventType.UNDEFINED;
+                        mStashedVolumeCount = 0;
+                        return;
+                    }
+                }
+                mLastValidInputTime = now;
+
                 if (type == VolumeEventType.UNDEFINED) {
                     if (DEBUG) Log.v(TAG, "Volume event type is UNDEFINED. Ignoring.");
                     return;
                 }
 
-                boolean isNewWindow = (now - mLastNewWindowTime >= VALIDATION_WINDOW_MS);
+                boolean isNewWindow = (now - mLastNewWindowTime >= validationWindowMs);
 
                 // If we receive a volume change event, and there is a pending MUTE/UNMUTE
                 // event, it means the MUTE/UNMUTE was likely a side effect of the volume
@@ -397,10 +429,10 @@ public class TvKeyInputManagerService extends SystemService {
                             // we must explicitly move the anchor to T=1000
                             mLastNewWindowTime = now;
                         }
-                        // Start a new fixed VALIDATION_WINDOW_MS window anchored to keypress
+                        // Start a new fixed validation window anchored to keypress
                         mCumulativeVolumeCount = 1;
                         mLastVolumeDirection = type;
-                        long delay = Math.max(0, mLastNewWindowTime + VALIDATION_WINDOW_MS - now);
+                        long delay = Math.max(0, mLastNewWindowTime + validationWindowMs - now);
                         if (DEBUG) {
                             Log.v(TAG, "Starting new fixed volume window: Type=" + type
                                     + " with delay=" + delay);
@@ -415,7 +447,7 @@ public class TvKeyInputManagerService extends SystemService {
                         }
                         if (!mHandler.hasCallbacks(mBroadcastRunnable)) {
                             long delay = Math.max(0,
-                                    mLastNewWindowTime + VALIDATION_WINDOW_MS - now);
+                                    mLastNewWindowTime + validationWindowMs - now);
                             mHandler.postDelayed(mBroadcastRunnable, delay);
                         }
                     }
@@ -461,7 +493,12 @@ public class TvKeyInputManagerService extends SystemService {
 
             // Reset after broadcasting to avoid double counting if called manually
             mCumulativeVolumeCount = 0;
-            mLastVolumeDirection = VolumeEventType.UNDEFINED;
+
+            if (type != VolumeEventType.UNDEFINED && count > 0) {
+                // Refresh validity at the end of a successful window to bridge potential
+                // gaps between events in a long press or during direction changes.
+                mLastValidInputTime = getCurrentTimeMillis();
+            }
         }
 
         // Broadcast stashed event if exists
