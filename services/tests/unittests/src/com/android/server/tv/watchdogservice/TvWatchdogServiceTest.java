@@ -8,30 +8,19 @@ package com.android.server.tv.watchdogservice;
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertThrows;
-
-
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
-
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
-
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
-
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-
-
-import android.automotive.watchdog.internal.GarageMode;
-
 
 import android.automotive.watchdog.internal.PowerCycle;
 import android.automotive.watchdog.internal.StateType;
@@ -40,8 +29,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import com.android.tv.tvservices.client.watchdog.IResourceOveruseListener;
-import com.android.tv.tvservices.client.watchdog.ResourceOveruseConfiguration;
+import android.media.tv.flags.Flags;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -49,27 +37,22 @@ import android.os.TestLooperManager;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.platform.test.annotations.Presubmit;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.view.Display;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.android.server.testutils.TestUtils;
-
-
-
-import android.media.tv.flags.Flags;
-import android.platform.test.flag.junit.SetFlagsRule;
+import com.android.tv.tvservices.client.watchdog.IResourceOveruseListener;
+import com.android.tv.tvservices.client.watchdog.ResourceOveruseConfiguration;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
@@ -124,7 +107,6 @@ public class TvWatchdogServiceTest {
     public void setUp() throws Exception {
         MockitoAnnotations.initMocks(this);
 
-
         mSetFlagsRule.enableFlags(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION);
 
         mContext = mock(Context.class);
@@ -138,6 +120,7 @@ public class TvWatchdogServiceTest {
         doReturn(mMockPackageManager).when(mContext).getPackageManager();
         doReturn(Context.USER_SERVICE).when(mContext).getSystemServiceName(UserManager.class);
         doReturn(mMockUserManager).when(mContext).getSystemService(Context.USER_SERVICE);
+        doReturn(mMockUserManager).when(mContext).getSystemService(UserManager.class);
         doReturn(mContext).when(mContext).createContextAsUser(any(), anyInt());
 
         when(mMockInjector.getContext()).thenReturn(mContext);
@@ -229,8 +212,9 @@ public class TvWatchdogServiceTest {
         mTvWatchdogService.mIsConnectedToDaemon = false;
         reset(mMockCarWatchdogDaemonHelper);
 
-        // Ensure UserManager returns users
-        when(mMockUserManager.getUserHandles(false)).thenReturn(Arrays.asList(UserHandle.of(10)));
+        UserHandle mockUserHandle = mock(UserHandle.class);
+        when(mockUserHandle.getIdentifier()).thenReturn(10);
+        when(mMockUserManager.getUserHandles(false)).thenReturn(Arrays.asList(mockUserHandle));
         when(mMockUserManager.isUserRunning(any(UserHandle.class))).thenReturn(true);
 
         mTvWatchdogService.onDaemonConnectionChange(true);
@@ -310,14 +294,6 @@ public class TvWatchdogServiceTest {
 
         verify(mMockCarWatchdogDaemonHelper).disconnect();
         verify(mContext).unregisterReceiver(eq(receiver));
-    }
-
-    @Test
-    public void testInternalService_setOveruseHandlingDelay() {
-        TvWatchdogService.TvWatchdogServiceInternal internalService =
-                mTvWatchdogService.new TvWatchdogServiceInternal();
-        internalService.setOveruseHandlingDelay(1000L);
-        verify(mMockIoOveruseHandler).setOveruseHandlingDelay(1000L);
     }
 
     @Test
@@ -520,19 +496,6 @@ public class TvWatchdogServiceTest {
         TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
         binder.getResourceOveruseConfigurations(0);
         verify(mMockIoOveruseHandler).getResourceOveruseConfigurations(0);
-    }
-
-    @Test
-    public void testInternalService_setOveruseHandlingDelay_noPermission() {
-        doThrow(new SecurityException())
-                .when(mContext)
-                .enforceCallingOrSelfPermission(
-                        eq("com.android.tv.permission.CONTROL_TV_WATCHDOG_CONFIG"), anyString());
-
-        TvWatchdogService.TvWatchdogServiceInternal internalService =
-                mTvWatchdogService.new TvWatchdogServiceInternal();
-        assertThrows(
-                SecurityException.class, () -> internalService.setOveruseHandlingDelay(1000L));
     }
 
     @Test

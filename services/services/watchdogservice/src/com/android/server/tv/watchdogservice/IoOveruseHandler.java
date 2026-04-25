@@ -23,9 +23,6 @@ import static android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
 import static android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED;
 import static android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER;
 import static android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
-import static com.android.tv.tvservices.client.watchdog.PackageKillableState.KILLABLE_STATE_NEVER;
-import static com.android.tv.tvservices.client.watchdog.PackageKillableState.KILLABLE_STATE_NO;
-import static com.android.tv.tvservices.client.watchdog.PackageKillableState.KILLABLE_STATE_YES;
 import static android.os.Process.INVALID_UID;
 import static android.os.UserHandle.USER_NULL;
 
@@ -34,6 +31,9 @@ import static com.android.server.tv.watchdogservice.TimeSource.ZONE_OFFSET;
 import static com.android.server.tv.watchdogservice.TvWatchdogService.DEBUG;
 import static com.android.server.tv.watchdogservice.TvWatchdogService.TAG;
 import static com.android.server.tv.watchdogservice.WatchdogStorage.RETENTION_PERIOD;
+import static com.android.tv.tvservices.client.watchdog.PackageKillableState.KILLABLE_STATE_NEVER;
+import static com.android.tv.tvservices.client.watchdog.PackageKillableState.KILLABLE_STATE_NO;
+import static com.android.tv.tvservices.client.watchdog.PackageKillableState.KILLABLE_STATE_YES;
 
 import android.annotation.IntDef;
 import android.annotation.NonNull;
@@ -55,19 +55,11 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import com.android.tv.tvservices.client.watchdog.IResourceOveruseListener;
-import com.android.tv.tvservices.client.watchdog.IoOveruseAlertThreshold;
-import com.android.tv.tvservices.client.watchdog.IoOveruseConfiguration;
-import com.android.tv.tvservices.client.watchdog.IoOveruseStats;
-import com.android.tv.tvservices.client.watchdog.PackageKillableState;
-import com.android.tv.tvservices.client.watchdog.PackageKillableState.KillableState;
-import com.android.tv.tvservices.client.watchdog.PerStateBytes;
-import com.android.tv.tvservices.client.watchdog.ResourceOveruseConfiguration;
-import com.android.tv.tvservices.client.watchdog.ResourceOveruseStats;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.Trace;
@@ -91,6 +83,15 @@ import com.android.internal.util.ConcurrentUtils;
 import com.android.internal.util.IndentingPrintWriter;
 import com.android.internal.util.Preconditions;
 import com.android.server.utils.Slogf;
+import com.android.tv.tvservices.client.watchdog.IResourceOveruseListener;
+import com.android.tv.tvservices.client.watchdog.IoOveruseAlertThreshold;
+import com.android.tv.tvservices.client.watchdog.IoOveruseConfiguration;
+import com.android.tv.tvservices.client.watchdog.IoOveruseStats;
+import com.android.tv.tvservices.client.watchdog.PackageKillableState;
+import com.android.tv.tvservices.client.watchdog.PackageKillableState.KillableState;
+import com.android.tv.tvservices.client.watchdog.PerStateBytes;
+import com.android.tv.tvservices.client.watchdog.ResourceOveruseConfiguration;
+import com.android.tv.tvservices.client.watchdog.ResourceOveruseStats;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -141,12 +142,13 @@ public class IoOveruseHandler {
     public static final String PACKAGES_DISABLED_ON_RESOURCE_OVERUSE_SEPARATOR = ";";
     public static final long MAX_DAEMON_CONNECTION_WAIT_TIME_MILLS = 3_000;
 
+    private static final long WAKELOCK_TIMEOUT_MILLIS = 5000L;
+
     private static final String METADATA_FILENAME = "metadata.json";
     private static final String SYSTEM_IO_USAGE_SUMMARY_REPORTED_DATE =
             "systemIoUsageSummaryReportedDate";
     private static final String UID_IO_USAGE_SUMMARY_REPORTED_DATE =
             "uidIoUsageSummaryReportedDate";
-    private static final long OVERUSE_HANDLING_DELAY_MILLS = 10_000;
 
     // Atom IDs for registering pull callbacks with StatsManager
     private static final int CAR_WATCHDOG_SYSTEM_IO_USAGE_SUMMARY = 10131;
@@ -207,6 +209,13 @@ public class IoOveruseHandler {
     private final int mRecurringOveruseTimes;
     private final TimeSource mTimeSource;
     private final Object mLock = new Object();
+    private PowerManager mPowerManager;
+
+    @GuardedBy("mLock")
+    private boolean mIsMitigationPending = false;
+
+    @GuardedBy("mLock")
+    private long mMitigationToken = 0;
 
     /**
      * Tracks user packages' resource usage. When cache is updated, call {@link
@@ -263,9 +272,6 @@ public class IoOveruseHandler {
     private @UxStateType int mCurrentUxState = UX_STATE_NO_DISTRACTION;
 
     @GuardedBy("mLock")
-    private long mOveruseHandlingDelayMills = OVERUSE_HANDLING_DELAY_MILLS;
-
-    @GuardedBy("mLock")
     private ZonedDateTime mLastSystemIoUsageSummaryReportedDate;
 
     @GuardedBy("mLock")
@@ -302,6 +308,8 @@ public class IoOveruseHandler {
 
     /** Initializes the handler. */
     public void init() {
+        mPowerManager = mContext.getSystemService(PowerManager.class);
+
         // First database read is expensive, so post it on a separate handler thread.
         mServiceHandler.post(
                 () -> {
@@ -368,7 +376,6 @@ public class IoOveruseHandler {
             proto.write(
                     PerformanceDump.RECURRING_OVERUSE_PERIOD_DAYS, mRecurringOverusePeriodInDays);
             proto.write(PerformanceDump.IS_CONNECTED_TO_DAEMON, mIsConnectedToDaemon);
-            proto.write(PerformanceDump.OVERUSE_HANDLING_DELAY_MILLIS, mOveruseHandlingDelayMills);
 
             long systemDateTimeToken =
                     proto.start(PerformanceDump.LAST_SYSTEM_IO_USAGE_SUMMARY_REPORTED_UTC_DATETIME);
@@ -472,9 +479,81 @@ public class IoOveruseHandler {
     public void processUxStateChange(@UxStateType int uxStateType) {
         synchronized (mLock) {
             mCurrentUxState = uxStateType;
-            if (mCurrentUxState == UX_STATE_NO_INTERACTION
-                    || mCurrentUxState == UX_STATE_USER_NOTIFICATION) {
-                performOveruseHandlingLocked();
+        }
+        scheduleMitigationTask();
+    }
+
+    private void scheduleMitigationTask() {
+        final long mitigationToken;
+
+        synchronized (mLock) {
+            if (mIsMitigationPending) return;
+
+            boolean needsMitigation =
+                    (mCurrentUxState != UX_STATE_NO_DISTRACTION
+                                    && !mUserNotifiablePackages.isEmpty())
+                            || (mCurrentUxState == UX_STATE_NO_INTERACTION
+                                    && !mActionableUserPackages.isEmpty());
+
+            if (!needsMitigation) return;
+
+            mIsMitigationPending = true;
+            mMitigationToken++;
+            mitigationToken = mMitigationToken;
+        }
+
+        final PowerManager.WakeLock wakeLock;
+        if (mPowerManager != null) {
+            wakeLock = mPowerManager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "TvWatchdog:IoOveruseHandling");
+        } else {
+            Slogf.w(TAG, "PowerManager is null. Cannot acquire WakeLock for mitigation.");
+            wakeLock = null;
+        }
+
+        boolean wasPosted = false;
+        try {
+            if (wakeLock != null) {
+                wakeLock.setReferenceCounted(false);
+                // 5s fail-safe execution buffer
+                wakeLock.acquire(WAKELOCK_TIMEOUT_MILLIS);
+            }
+
+            wasPosted = mMainHandler.post(() -> executeMitigation(mitigationToken, wakeLock));
+        } finally {
+            if (!wasPosted) {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+                synchronized (mLock) {
+                    if (mMitigationToken == mitigationToken) mIsMitigationPending = false;
+                }
+            }
+        }
+    }
+
+    private void executeMitigation(long mitigationToken, @Nullable PowerManager.WakeLock wakeLock) {
+        try {
+            synchronized (mLock) {
+                if (mMitigationToken == mitigationToken) {
+                    performOveruseHandlingLocked();
+                }
+            }
+        } finally {
+            synchronized (mLock) {
+                if (mMitigationToken == mitigationToken) {
+                    mIsMitigationPending = false;
+                }
+            }
+            if (wakeLock != null) {
+                if (wakeLock.isHeld()) {
+                    wakeLock.release();
+                } else {
+                    Slogf.e(
+                            TAG,
+                            "WARN/ERROR (WakeLock Timeout): IoOveruseHandler froze or failed to"
+                                    + " release the lock manually.");
+                }
             }
         }
     }
@@ -490,8 +569,7 @@ public class IoOveruseHandler {
     /** Returns resource overuse stats for the calling package. */
     @NonNull
     public ResourceOveruseStats getResourceOveruseStats(
-             int resourceOveruseFlag,
-             int maxStatsPeriod) {
+            int resourceOveruseFlag, int maxStatsPeriod) {
         Preconditions.checkArgument(
                 (resourceOveruseFlag > 0), "Must provide valid resource overuse flag");
         Preconditions.checkArgument(
@@ -528,9 +606,7 @@ public class IoOveruseHandler {
     /** Returns resource overuse stats for all packages. */
     @NonNull
     public List<ResourceOveruseStats> getAllResourceOveruseStats(
-             int resourceOveruseFlag,
-             int minimumStatsFlag,
-             int maxStatsPeriod) {
+            int resourceOveruseFlag, int minimumStatsFlag, int maxStatsPeriod) {
         Preconditions.checkArgument(
                 (resourceOveruseFlag > 0), "Must provide valid resource overuse flag");
         Preconditions.checkArgument(
@@ -564,8 +640,8 @@ public class IoOveruseHandler {
     public ResourceOveruseStats getResourceOveruseStatsForUserPackage(
             @NonNull String packageName,
             @NonNull UserHandle userHandle,
-             int resourceOveruseFlag,
-             int maxStatsPeriod) {
+            int resourceOveruseFlag,
+            int maxStatsPeriod) {
         Objects.requireNonNull(packageName, "Package name must be non-null");
         Objects.requireNonNull(userHandle, "User handle must be non-null");
         Preconditions.checkArgument(
@@ -603,8 +679,7 @@ public class IoOveruseHandler {
 
     /** Adds the resource overuse listener. */
     public void addResourceOveruseListener(
-             int resourceOveruseFlag,
-            @NonNull IResourceOveruseListener listener) {
+            int resourceOveruseFlag, @NonNull IResourceOveruseListener listener) {
         Objects.requireNonNull(listener, "Listener must be non-null");
         Preconditions.checkArgument(
                 (resourceOveruseFlag > 0), "Must provide valid resource overuse flag");
@@ -624,8 +699,7 @@ public class IoOveruseHandler {
 
     /** Adds the resource overuse system listener. */
     public void addResourceOveruseListenerForSystem(
-             int resourceOveruseFlag,
-            @NonNull IResourceOveruseListener listener) {
+            int resourceOveruseFlag, @NonNull IResourceOveruseListener listener) {
         Objects.requireNonNull(listener, "Listener must be non-null");
         Preconditions.checkArgument(
                 (resourceOveruseFlag > 0), "Must provide valid resource overuse flag");
@@ -861,10 +935,8 @@ public class IoOveruseHandler {
     }
 
     /** Sets the given resource overuse configurations. */
-
     public int setResourceOveruseConfigurations(
-            List<ResourceOveruseConfiguration> configurations,
-             int resourceOveruseFlag)
+            List<ResourceOveruseConfiguration> configurations, int resourceOveruseFlag)
             throws RemoteException {
         Objects.requireNonNull(configurations, "Configurations must be non-null");
         Preconditions.checkArgument(
@@ -894,7 +966,7 @@ public class IoOveruseHandler {
     /** Returns the available resource overuse configurations. */
     @NonNull
     public List<ResourceOveruseConfiguration> getResourceOveruseConfigurations(
-             int resourceOveruseFlag) {
+            int resourceOveruseFlag) {
         Preconditions.checkArgument(
                 (resourceOveruseFlag > 0), "Must provide valid resource overuse flag");
         if (!isConnectedToDaemon()) {
@@ -982,21 +1054,8 @@ public class IoOveruseHandler {
                     usage.ioUsage.forgiveOveruses();
                 }
             }
-            if ((mCurrentUxState != UX_STATE_NO_DISTRACTION && !mUserNotifiablePackages.isEmpty())
-                    // TODO(b/200599130): When resource overusing background apps are killed
-                    //  immediately, update the below check to allow posting
-                    //  {@code performOveruseHandlingLocked} immediately.
-                    || (mCurrentUxState == UX_STATE_NO_INTERACTION
-                            && !mActionableUserPackages.isEmpty())) {
-                mMainHandler.postDelayed(
-                        () -> {
-                            synchronized (mLock) {
-                                performOveruseHandlingLocked();
-                            }
-                        },
-                        mOveruseHandlingDelayMills);
-            }
         }
+        scheduleMitigationTask();
         if (!overusingUserPackageKeys.isEmpty()) {
             pushIoOveruseMetrics(overusingUserPackageKeys);
         }
@@ -1225,15 +1284,6 @@ public class IoOveruseHandler {
         return true;
     }
 
-    /**
-     * Sets the delay to handle resource overuse after the package is notified of resource overuse.
-     */
-    public void setOveruseHandlingDelay(long millis) {
-        synchronized (mLock) {
-            mOveruseHandlingDelayMills = millis;
-        }
-    }
-
     /** Writes to watchdog metadata file. */
     public void writeMetadataFile() {
         ZonedDateTime systemIoUsageSummaryReportDate;
@@ -1456,8 +1506,10 @@ public class IoOveruseHandler {
                         forgivePackagesByUserId.put(usage.userId, packagesToForgive);
                     }
                     ioUsageStatsEntries.add(
-                            new WatchdogStorage.IoUsageStatsEntry(usage.userId,
-                                    usage.genericPackageName, new PackageIoUsage(usage.ioUsage)));
+                            new WatchdogStorage.IoUsageStatsEntry(
+                                    usage.userId,
+                                    usage.genericPackageName,
+                                    new PackageIoUsage(usage.ioUsage)));
                 }
                 for (String packageName : mDefaultNotKillableGenericPackages) {
                     // TODO(b/235615155): Update database when a default not killable package is
@@ -1700,9 +1752,7 @@ public class IoOveruseHandler {
     }
 
     private IoOveruseStats getIoOveruseStatsForPeriod(
-            int userId,
-            String genericPackageName,
-             int maxStatsPeriod) {
+            int userId, String genericPackageName, int maxStatsPeriod) {
         synchronized (mLock) {
             String key = getUserPackageUniqueId(userId, genericPackageName);
             PackageResourceUsage usage = mUsageByUserPackage.get(key);
@@ -1715,9 +1765,7 @@ public class IoOveruseHandler {
 
     @GuardedBy("mLock")
     private IoOveruseStats getIoOveruseStatsLocked(
-            PackageResourceUsage usage,
-            long minimumBytesWritten,
-             int maxStatsPeriod) {
+            PackageResourceUsage usage, long minimumBytesWritten, int maxStatsPeriod) {
         if (!usage.ioUsage.hasUsage()) {
             /* Return I/O overuse stats only when the package has usage for the current day.
              * Without the current day usage, the returned stats will contain zero remaining
@@ -1758,7 +1806,7 @@ public class IoOveruseHandler {
 
     @GuardedBy("mLock")
     private void addResourceOveruseListenerLocked(
-             int resourceOveruseFlag,
+            int resourceOveruseFlag,
             @NonNull IResourceOveruseListener listener,
             SparseArray<List<ResourceOveruseListenerInfo>> listenerInfosByUid) {
         int callingPid = Binder.getCallingPid();
@@ -1938,14 +1986,17 @@ public class IoOveruseHandler {
         if (mCurrentUxState == UX_STATE_NO_DISTRACTION) {
             return;
         }
+
         if (!mUserNotifiablePackages.isEmpty()) {
             // Notifications are presented asynchronously, therefore the delay added by posting
             // to the handler should not affect the system behavior.
             mServiceHandler.post(this::notifyUserOnOveruse);
         }
+
         if (mActionableUserPackages.isEmpty() || mCurrentUxState != UX_STATE_NO_INTERACTION) {
             return;
         }
+
         Trace.beginSection("IoOveruseHandler.performOveruseHandlingLocked");
         ArraySet<String> killedUserPackageKeys = new ArraySet<>();
         for (int i = 0; i < mActionableUserPackages.size(); ++i) {
@@ -2592,8 +2643,7 @@ public class IoOveruseHandler {
                 internalPerStateBytes.garageModeBytes);
     }
 
-    private static long getMinimumBytesWritten(
-             int minimumStatsIoFlag) {
+    private static long getMinimumBytesWritten(int minimumStatsIoFlag) {
         return switch (minimumStatsIoFlag) {
             case 0 -> 0;
             case FLAG_MINIMUM_STATS_IO_1_MB -> 1024 * 1024;
@@ -2607,8 +2657,7 @@ public class IoOveruseHandler {
 
     private static android.automotive.watchdog.internal.ResourceOveruseConfiguration
             toInternalResourceOveruseConfiguration(
-                    ResourceOveruseConfiguration config,
-                     int resourceOveruseFlag) {
+                    ResourceOveruseConfiguration config, int resourceOveruseFlag) {
         android.automotive.watchdog.internal.ResourceOveruseConfiguration internalConfig =
                 new android.automotive.watchdog.internal.ResourceOveruseConfiguration();
         internalConfig.componentType = config.getComponentType();
@@ -2730,7 +2779,7 @@ public class IoOveruseHandler {
 
     private static ResourceOveruseConfiguration toResourceOveruseConfiguration(
             android.automotive.watchdog.internal.ResourceOveruseConfiguration internalConfig,
-             int resourceOveruseFlag) {
+            int resourceOveruseFlag) {
         ArrayMap<String, String> packagesToAppCategoryTypes = new ArrayMap<>();
         for (int i = 0; i < internalConfig.packageMetadata.size(); ++i) {
             String categoryTypeStr;
@@ -2818,8 +2867,7 @@ public class IoOveruseHandler {
     }
 
     private static void checkResourceOveruseConfigs(
-            List<ResourceOveruseConfiguration> configurations,
-             int resourceOveruseFlag) {
+            List<ResourceOveruseConfiguration> configurations, int resourceOveruseFlag) {
         ArraySet<Integer> seenComponentTypes = new ArraySet<>();
         for (int i = 0; i < configurations.size(); ++i) {
             ResourceOveruseConfiguration config = configurations.get(i);
@@ -2833,8 +2881,7 @@ public class IoOveruseHandler {
     }
 
     private static void checkResourceOveruseConfig(
-            ResourceOveruseConfiguration config,
-             int resourceOveruseFlag) {
+            ResourceOveruseConfiguration config, int resourceOveruseFlag) {
         int componentType = config.getComponentType();
         if (Objects.equals(toComponentTypeStr(componentType), "UNKNOWN")) {
             throw new IllegalArgumentException(
@@ -2897,7 +2944,7 @@ public class IoOveruseHandler {
         }
     }
 
-    private static int toNumDays( int maxStatsPeriod) {
+    private static int toNumDays(int maxStatsPeriod) {
         return switch (maxStatsPeriod) {
             case STATS_PERIOD_CURRENT_DAY -> 0;
             case STATS_PERIOD_PAST_3_DAYS -> 3;
@@ -3199,7 +3246,8 @@ public class IoOveruseHandler {
             return ioUsage.getIoOveruseStats(mKillableState != KILLABLE_STATE_NEVER);
         }
 
-        @KillableState int getKillableState() {
+        @KillableState
+        int getKillableState() {
             return mKillableState;
         }
 
@@ -3247,14 +3295,14 @@ public class IoOveruseHandler {
 
     private final class ResourceOveruseListenerInfo implements IBinder.DeathRecipient {
         final IResourceOveruseListener listener;
-        final  int flag;
+        final int flag;
         final int pid;
         final int uid;
         final boolean isListenerForSystem;
 
         ResourceOveruseListenerInfo(
                 IResourceOveruseListener listener,
-                 int flag,
+                int flag,
                 int pid,
                 int uid,
                 boolean isListenerForSystem) {
@@ -3295,7 +3343,7 @@ public class IoOveruseHandler {
         }
 
         void notifyListener(
-                 int resourceType,
+                int resourceType,
                 int overusingUid,
                 String overusingGenericPackageName,
                 ResourceOveruseStats resourceOveruseStats) {

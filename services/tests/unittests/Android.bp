@@ -23,7 +23,7 @@ android_test {
         "android.test.base.stubs",
 
         "junit",
-        "mockito-target-minus-junit4",
+        "mockito-target-extended-minus-junit4",
         "truth",
         "guava",
 
@@ -35,6 +35,11 @@ android_test {
         "platform-test-annotations",
         "flag-junit",
         "servicestests-utils",
+    ],
+
+    jni_libs: [
+        "libdexmakerjvmtiagent",
+        "libstaticjvmtiagent",
     ],
 
     libs: [
