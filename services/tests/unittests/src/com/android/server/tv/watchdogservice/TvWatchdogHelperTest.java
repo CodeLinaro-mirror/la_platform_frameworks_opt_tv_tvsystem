@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -34,14 +34,18 @@ import android.app.NotificationManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.content.pm.PackageManager.NameNotFoundException;
 import android.os.RemoteException;
+import android.os.TestLooperManager;
 import android.os.UserHandle;
 
 import androidx.test.runner.AndroidJUnit4;
 
+import com.android.internal.os.BackgroundThread;
+import com.android.server.testutils.TestUtils;
+
 import com.google.common.collect.ImmutableSet;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -74,15 +78,20 @@ public final class TvWatchdogHelperTest {
     @Mock private PackageManager mMockPackageManager;
     @Mock private ContentResolver mMockContentResolver;
     @Mock private ActivityManagerInternal mMockActivityManagerInternal;
+
     private TvWatchdogHelper mHelper;
+    private TestLooperManager mBgLooperManager;
 
     @Before
     public void setUp() throws Exception {
+        // Pause the BackgroundThread looper so we can execute its queue synchronously in tests
+        mBgLooperManager = new TestLooperManager(BackgroundThread.getHandler().getLooper());
+
         when(mMockContext.getSystemServiceName(NotificationManager.class))
                 .thenReturn(Context.NOTIFICATION_SERVICE);
         when(mMockContext.getSystemService(Context.NOTIFICATION_SERVICE))
                 .thenReturn(mMockNotificationManager);
-        when(mMockContext.createPackageContextAsUser(anyString(), anyInt(), any()))
+        when(mMockContext.createContextAsUser(any(UserHandle.class), anyInt()))
                 .thenReturn(mMockUserContext);
         when(mMockContext.getPackageName()).thenReturn(PACKAGE_NAME);
         when(mMockUserContext.getContentResolver()).thenReturn(mMockContentResolver);
@@ -98,6 +107,13 @@ public final class TvWatchdogHelperTest {
                                 mMockActivityManagerInternal));
     }
 
+    @After
+    public void tearDown() {
+        if (mBgLooperManager != null) {
+            mBgLooperManager.release();
+        }
+    }
+
     @Test
     public void onPackageEnabledLocked_removesPackageFromSettings() {
         doReturn(PACKAGE_NAME)
@@ -111,15 +127,18 @@ public final class TvWatchdogHelperTest {
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        anyString());
+                        anyString(),
+                        anyInt());
 
         mHelper.onPackageEnabledLocked(PACKAGE_NAME, USER_ID);
+        TestUtils.flushLoopers(mBgLooperManager);
 
         verify(mHelper)
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        eq(""));
+                        eq(""),
+                        eq(USER_ID));
     }
 
     @Test
@@ -136,15 +155,18 @@ public final class TvWatchdogHelperTest {
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        anyString());
+                        anyString(),
+                        anyInt());
 
         mHelper.onPackageEnabledLocked(PACKAGE_NAME, USER_ID);
+        TestUtils.flushLoopers(mBgLooperManager);
 
         verify(mHelper)
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        eq(OTHER_PACKAGE_NAME));
+                        eq(OTHER_PACKAGE_NAME),
+                        eq(USER_ID));
     }
 
     @Test
@@ -160,15 +182,18 @@ public final class TvWatchdogHelperTest {
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        anyString());
+                        anyString(),
+                        anyInt());
 
         mHelper.onPackageDisabledLocked(PACKAGE_NAME, USER_ID);
+        TestUtils.flushLoopers(mBgLooperManager);
 
         verify(mHelper)
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        eq(PACKAGE_NAME));
+                        eq(PACKAGE_NAME),
+                        eq(USER_ID));
     }
 
     @Test
@@ -184,16 +209,19 @@ public final class TvWatchdogHelperTest {
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        anyString());
+                        anyString(),
+                        anyInt());
 
         mHelper.onPackageDisabledLocked(PACKAGE_NAME, USER_ID);
+        TestUtils.flushLoopers(mBgLooperManager);
 
         ArgumentCaptor<String> settingCaptor = ArgumentCaptor.forClass(String.class);
         verify(mHelper)
                 .putSecureStringSetting(
                         eq(mMockContentResolver),
                         eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
-                        settingCaptor.capture());
+                        settingCaptor.capture(),
+                        eq(USER_ID));
         Set<String> updatedPackages = ImmutableSet.copyOf(settingCaptor.getValue().split(";"));
         assertThat(updatedPackages).containsExactly(PACKAGE_NAME, OTHER_PACKAGE_NAME);
     }
@@ -208,29 +236,70 @@ public final class TvWatchdogHelperTest {
                         eq(USER_ID));
 
         mHelper.onPackageDisabledLocked(PACKAGE_NAME, USER_ID);
+        TestUtils.flushLoopers(mBgLooperManager);
 
         verify(mHelper, never())
-                .putSecureStringSetting(any(ContentResolver.class), anyString(), anyString());
+                .putSecureStringSetting(
+                        any(ContentResolver.class), anyString(), anyString(), anyInt());
     }
 
     @Test
-    public void onPackageDisabledLocked_handlesContextCreationFailure() throws Exception {
-        when(mMockContext.createPackageContextAsUser(anyString(), anyInt(), any(UserHandle.class)))
-                .thenThrow(new NameNotFoundException("Failed to create context"));
+    public void onPackageRemoved_removesPackageFromSettings() {
+        doReturn(PACKAGE_NAME)
+                .when(mHelper)
+                .getSecureStringSettingForUser(
+                        eq(mMockContentResolver),
+                        eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
+                        eq(USER_ID));
+        doNothing()
+                .when(mHelper)
+                .putSecureStringSetting(
+                        eq(mMockContentResolver),
+                        eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
+                        anyString(),
+                        anyInt());
 
-        mHelper.onPackageDisabledLocked(PACKAGE_NAME, USER_ID);
+        mHelper.onPackageRemoved(PACKAGE_NAME, USER_ID);
+        TestUtils.flushLoopers(mBgLooperManager);
 
-        verify(mHelper, never())
-                .getSecureStringSettingForUser(any(ContentResolver.class), anyString(), anyInt());
-        verify(mHelper, never())
-                .putSecureStringSetting(any(ContentResolver.class), anyString(), anyString());
+        verify(mHelper)
+                .putSecureStringSetting(
+                        eq(mMockContentResolver),
+                        eq(TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE),
+                        eq(""),
+                        eq(USER_ID));
     }
 
     @Test
-    public void getApplicationEnabledSettingForUser_handlesNameNotFoundException()
+    public void getUserContext_cachesContextForUserId() throws Exception {
+        when(mMockPackageManager.getApplicationEnabledSetting(anyString()))
+                .thenReturn(PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
+
+        mHelper.getApplicationEnabledSettingForUser(PACKAGE_NAME, USER_ID);
+        mHelper.getApplicationEnabledSettingForUser(PACKAGE_NAME, USER_ID);
+
+        verify(mMockContext, org.mockito.Mockito.times(1))
+                .createContextAsUser(any(UserHandle.class), anyInt());
+    }
+
+    @Test
+    public void onUserRemoved_clearsCache() throws Exception {
+        when(mMockPackageManager.getApplicationEnabledSetting(anyString()))
+                .thenReturn(PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
+
+        mHelper.getApplicationEnabledSettingForUser(PACKAGE_NAME, USER_ID);
+        mHelper.onUserRemoved(USER_ID);
+        mHelper.getApplicationEnabledSettingForUser(PACKAGE_NAME, USER_ID);
+
+        verify(mMockContext, org.mockito.Mockito.times(2))
+                .createContextAsUser(any(UserHandle.class), anyInt());
+    }
+
+    @Test
+    public void getApplicationEnabledSettingForUser_handlesIllegalArgumentException()
             throws Exception {
-        when(mMockContext.createPackageContextAsUser(anyString(), anyInt(), any(UserHandle.class)))
-                .thenThrow(new NameNotFoundException("Package not found"));
+        when(mMockPackageManager.getApplicationEnabledSetting(anyString()))
+                .thenThrow(new IllegalArgumentException("Package not found"));
 
         int setting = mHelper.getApplicationEnabledSettingForUser(PACKAGE_NAME, USER_ID);
 
@@ -303,7 +372,7 @@ public final class TvWatchdogHelperTest {
 
         List<String> result = mHelper.sendUserNotifications(USER_ID, Arrays.asList(PACKAGE_NAME));
 
-        assertThat(result).isNull();
+        assertThat(result).isEmpty();
         verify(mHelper, never()).postNotification(anyInt(), anyString(), any(UserHandle.class));
     }
 }

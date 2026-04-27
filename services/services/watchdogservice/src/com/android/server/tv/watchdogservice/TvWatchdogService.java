@@ -17,6 +17,7 @@
 package com.android.server.tv.watchdogservice;
 
 import static android.content.Intent.ACTION_PACKAGE_CHANGED;
+import static android.content.Intent.ACTION_PACKAGE_REMOVED;
 import static android.content.Intent.ACTION_SHUTDOWN;
 import static android.content.Intent.ACTION_USER_REMOVED;
 import static android.content.Intent.ACTION_USER_SWITCHED;
@@ -30,6 +31,7 @@ import android.annotation.EnforcePermission;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.UserIdInt;
+import android.app.NotificationManager;
 import android.automotive.watchdog.internal.GarageMode;
 import android.automotive.watchdog.internal.ICarWatchdogServiceForSystem;
 import android.automotive.watchdog.internal.PackageInfo;
@@ -56,6 +58,7 @@ import android.os.UserManager;
 import android.provider.Settings;
 import android.util.ArraySet;
 import android.util.Log;
+import android.util.Pair;
 import android.util.SparseArray;
 import android.util.proto.ProtoOutputStream;
 import android.view.Display;
@@ -78,8 +81,10 @@ import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.lang.ref.WeakReference;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * TV Watchdog Service.
@@ -99,7 +104,6 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
             "com.android.tv.permission.COLLECT_TV_WATCHDOG_METRICS";
     private static final String HANDLER_THREAD_NAME = "TvWatchdogServiceHandler";
     private static final String WATCHDOG_DIR_NAME = "tv_watchdog";
-    private static final String FALLBACK_DATA_DIR_PATH = "/data/system";
 
     public static final String NOTIFICATION_CHANNEL_ID = "tv_watchdog_channel";
     public static final int RESOURCE_OVERUSE_NOTIFICATION_BASE_ID = 1100000;
@@ -111,10 +115,12 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     ICarWatchdogServiceForSystemImpl mWatchdogServiceForSystem;
 
     Handler mServiceHandler;
+    @Nullable NotificationManager mNotificationManager;
     @Nullable IoOveruseHandler mIoOveruseHandler;
     @Nullable PackageInfoHandler mPackageInfoHandler;
     @Nullable CarWatchdogDaemonHelper mWatchdogDaemonHelper;
     @Nullable WatchdogStorage mWatchdogStorage;
+    @Nullable TvWatchdogHelper mTvWatchdogHelper;
 
     DisplayManager.DisplayListener mDisplayListener;
     BroadcastReceiver mBroadcastReceiver;
@@ -216,7 +222,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         initializeListeners();
         init();
 
-        publishService(TV_WATCHDOG_SERVICE_NAME, new TvWatchdogBinder());
+        publishService(TV_WATCHDOG_SERVICE_NAME, new TvWatchdogBinder(this));
         registerLocalService(new TvWatchdogServiceInternal());
     }
 
@@ -275,6 +281,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     void init() {
         if (DEBUG) Slogf.d(TAG, "Initializing TvWatchdogService");
 
+        mNotificationManager = mContext.getSystemService(NotificationManager.class);
         mPackageInfoHandler = new PackageInfoHandler(mContext.getPackageManager());
         mWatchdogDaemonHelper = new CarWatchdogDaemonHelper(TAG, mHandlerThread.getLooper());
         mWatchdogStorage =
@@ -300,12 +307,12 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         int recurringOveruseTimes =
                 resources.getInteger(R.integer.config_tvWatchdogRecurringOveruseTimes);
 
-        TvWatchdogHelper helper = new TvWatchdogHelper(mContext, this, DEBUG);
+        mTvWatchdogHelper = new TvWatchdogHelper(mContext, this, DEBUG);
 
         mIoOveruseHandler =
                 new IoOveruseHandler(
                         mContext,
-                        helper, // IoOveruseHandler.IoOveruseHelper implementation
+                        mTvWatchdogHelper, // IoOveruseHandler.IoOveruseHelper implementation
                         mWatchdogDaemonHelper,
                         mPackageInfoHandler,
                         mWatchdogStorage,
@@ -352,7 +359,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
                 Slogf.i(TAG, "System is shutting down. Releasing TvWatchdogService resources.");
                 onPowerState(PowerCycle.POWER_CYCLE_SHUTDOWN_ENTER);
                 if (mServiceHandler != null) {
-                    mServiceHandler.post(this::release);
+                    release();
                 }
             }
             case ACTION_USER_REMOVED -> {
@@ -363,6 +370,54 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
                     notifyUserStateChange(userId, UserState.USER_STATE_REMOVED);
                     if (mIoOveruseHandler != null) {
                         mIoOveruseHandler.deleteUser(userId);
+                    }
+                    if (mTvWatchdogHelper != null) {
+                        mTvWatchdogHelper.onUserRemoved(userId);
+                    }
+                    if (mPackageInfoHandler != null) {
+                        mPackageInfoHandler.onUserRemoved(userId);
+                    }
+
+                    // Parse ID locally to avoid private method access in IoOveruseHandler.
+                    List<Pair<String, Integer>> notificationsToCancel = new ArrayList<>();
+                    String userPrefix = userId + IoOveruseHandler.USER_PACKAGE_SEPARATOR;
+
+                    synchronized (mLock) {
+                        for (int i = mActiveUserNotifications.size() - 1; i >= 0; i--) {
+                            String userPackageUniqueId = mActiveUserNotifications.valueAt(i);
+                            if (userPackageUniqueId != null
+                                    && userPackageUniqueId.startsWith(userPrefix)) {
+                                mActiveUserNotifications.removeAt(i);
+                            }
+                        }
+
+                        for (int i = mActiveUserNotificationsByNotificationId.size() - 1;
+                                i >= 0;
+                                i--) {
+                            String userPackageUniqueId =
+                                    mActiveUserNotificationsByNotificationId.valueAt(i);
+                            if (userPackageUniqueId != null
+                                    && userPackageUniqueId.startsWith(userPrefix)) {
+                                int notificationId =
+                                        mActiveUserNotificationsByNotificationId.keyAt(i);
+                                mActiveUserNotificationsByNotificationId.removeAt(i);
+
+                                // Extract the package name by stripping the "userId:" prefix
+                                String packageName =
+                                        userPackageUniqueId.substring(userPrefix.length());
+                                notificationsToCancel.add(new Pair<>(packageName, notificationId));
+                            }
+                        }
+                    }
+
+                    // Execute IPC calls safely outside of mLock
+                    if (!notificationsToCancel.isEmpty()) {
+                        if (mNotificationManager != null) {
+                            for (Pair<String, Integer> info : notificationsToCancel) {
+                                mNotificationManager.cancelAsUser(
+                                        info.first, info.second, UserHandle.of(userId));
+                            }
+                        }
                     }
                 }
             }
@@ -375,6 +430,54 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
             case ACTION_PACKAGE_CHANGED -> {
                 if (mIoOveruseHandler != null) {
                     mIoOveruseHandler.processActionPackageChanged(intent);
+                }
+            }
+            case ACTION_PACKAGE_REMOVED -> {
+                if (intent.getData() != null) {
+                    String packageName = intent.getData().getSchemeSpecificPart();
+                    boolean isReplacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
+                    if (!isReplacing) {
+                        int uid = intent.getIntExtra(Intent.EXTRA_UID, -1);
+                        boolean isFullyRemoved =
+                                intent.getBooleanExtra(Intent.EXTRA_REMOVED_FOR_ALL_USERS, false);
+                        if (uid != -1) {
+                            int userId = UserHandle.getUserHandleForUid(uid).getIdentifier();
+
+                            if (mTvWatchdogHelper != null) {
+                                mTvWatchdogHelper.onPackageRemoved(packageName, userId);
+                            }
+                            if (mPackageInfoHandler != null) {
+                                mPackageInfoHandler.onPackageRemoved(
+                                        packageName, uid, isFullyRemoved);
+                            }
+
+                            // Clean up abandoned notification slots
+                            String targetId =
+                                    userId + IoOveruseHandler.USER_PACKAGE_SEPARATOR + packageName;
+                            int notificationIdToCancel = -1;
+                            synchronized (mLock) {
+                                mActiveUserNotifications.remove(targetId);
+                                for (int i = mActiveUserNotificationsByNotificationId.size() - 1;
+                                        i >= 0;
+                                        i--) {
+                                    if (targetId.equals(
+                                            mActiveUserNotificationsByNotificationId.valueAt(i))) {
+                                        notificationIdToCancel =
+                                                mActiveUserNotificationsByNotificationId.keyAt(i);
+                                        mActiveUserNotificationsByNotificationId.removeAt(i);
+                                    }
+                                }
+                            }
+                            if (notificationIdToCancel != -1) {
+                                if (mNotificationManager != null) {
+                                    mNotificationManager.cancelAsUser(
+                                            packageName,
+                                            notificationIdToCancel,
+                                            UserHandle.of(userId));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             case ACTION_NOTIFICATION_DISMISSED -> {
@@ -498,6 +601,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     void notifyAllUserStates() {
         if (mWatchdogDaemonHelper == null) return;
         final UserManager userManager = mContext.getSystemService(UserManager.class);
+        if (userManager == null) return;
         final long identity = Binder.clearCallingIdentity();
         try {
             List<UserHandle> users = userManager.getUserHandles(false);
@@ -560,6 +664,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
                 mBroadcastReceiver, filter, null, mServiceHandler, Context.RECEIVER_NOT_EXPORTED);
 
         IntentFilter packageFilter = new IntentFilter(ACTION_PACKAGE_CHANGED);
+        packageFilter.addAction(ACTION_PACKAGE_REMOVED);
         packageFilter.addDataScheme("package");
         mContext.registerReceiver(
                 mBroadcastReceiver,
@@ -570,8 +675,16 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     }
 
     static File getWatchdogDirFile() {
-        File dataDir = new File(FALLBACK_DATA_DIR_PATH);
-        return new File(dataDir, WATCHDOG_DIR_NAME);
+        File dataDir = android.os.Environment.getDataSystemDirectory();
+        File watchdogDir = new File(dataDir, WATCHDOG_DIR_NAME);
+        if (!watchdogDir.exists()) {
+            if (!watchdogDir.mkdirs()) {
+                Slogf.w(
+                        TAG,
+                        "Failed to create watchdog directory: " + watchdogDir.getAbsolutePath());
+            }
+        }
+        return watchdogDir;
     }
 
     @VisibleForTesting
@@ -670,7 +783,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
             // cancellation.
             String owner = mActiveUserNotificationsByNotificationId.get(notificationId);
 
-            if (userPackageUniqueId.equals(owner)) {
+            if (Objects.equals(userPackageUniqueId, owner)) {
                 mActiveUserNotifications.remove(userPackageUniqueId);
                 mActiveUserNotificationsByNotificationId.remove(notificationId);
                 if (DEBUG) {
@@ -787,10 +900,19 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         }
     }
 
-    class TvWatchdogBinder extends ITvWatchdogService.Stub {
+    static class TvWatchdogBinder extends ITvWatchdogService.Stub {
+        private final WeakReference<TvWatchdogService> mServiceRef;
+
+        TvWatchdogBinder(TvWatchdogService service) {
+            mServiceRef = new WeakReference<>(service);
+        }
+
         @Override
         public void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter writer, String[] args) {
-            if (mContext.checkCallingOrSelfPermission(android.Manifest.permission.DUMP)
+            TvWatchdogService service = mServiceRef.get();
+            if (service == null) return;
+
+            if (service.mContext.checkCallingOrSelfPermission(android.Manifest.permission.DUMP)
                     != PackageManager.PERMISSION_GRANTED) {
                 writer.println("Permission Denial: Requester does not have DUMP permission.");
                 return;
@@ -808,22 +930,22 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
 
             if (isProto) {
                 final ProtoOutputStream proto = new ProtoOutputStream(fd);
-                if (mIoOveruseHandler != null) {
-                    mIoOveruseHandler.dumpProto(proto);
+                if (service.mIoOveruseHandler != null) {
+                    service.mIoOveruseHandler.dumpProto(proto);
                 }
                 proto.flush();
             } else {
                 IndentingPrintWriter pw = new IndentingPrintWriter(writer, "  ");
                 pw.println("*" + TvWatchdogService.class.getSimpleName() + "*");
                 pw.increaseIndent();
-                synchronized (mLock) {
-                    pw.println("Display state: " + Display.stateToString(mDisplayState));
-                    pw.println("Device idle (Garage Mode): " + mIsDeviceIdle);
-                    pw.println("Connected to daemon: " + mIsConnectedToDaemon);
-                    pw.println("Active notifications: " + mActiveUserNotifications.size());
+                synchronized (service.mLock) {
+                    pw.println("Display state: " + Display.stateToString(service.mDisplayState));
+                    pw.println("Device idle (Garage Mode): " + service.mIsDeviceIdle);
+                    pw.println("Connected to daemon: " + service.mIsConnectedToDaemon);
+                    pw.println("Active notifications: " + service.mActiveUserNotifications.size());
                 }
-                if (mIoOveruseHandler != null) {
-                    mIoOveruseHandler.dump(pw);
+                if (service.mIoOveruseHandler != null) {
+                    service.mIoOveruseHandler.dump(pw);
                 }
                 pw.decreaseIndent();
             }
@@ -832,8 +954,10 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         @Override
         public ResourceOveruseStats getResourceOveruseStats(
                 int resourceOveruseFlag, int maxStatsPeriod) {
-            if (mIoOveruseHandler == null) return null;
-            return mIoOveruseHandler.getResourceOveruseStats(resourceOveruseFlag, maxStatsPeriod);
+            TvWatchdogService service = mServiceRef.get();
+            if (service == null || service.mIoOveruseHandler == null) return null;
+            return service.mIoOveruseHandler.getResourceOveruseStats(
+                    resourceOveruseFlag, maxStatsPeriod);
         }
 
         @Override
@@ -841,9 +965,20 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         public List<ResourceOveruseStats> getAllResourceOveruseStats(
                 int resourceOveruseFlag, int minimumStatsFlag, int maxStatsPeriod) {
             getAllResourceOveruseStats_enforcePermission();
-            if (mIoOveruseHandler == null) return Collections.emptyList();
-            return mIoOveruseHandler.getAllResourceOveruseStats(
-                    resourceOveruseFlag, minimumStatsFlag, maxStatsPeriod);
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null) {
+                if (Binder.getCallingUid() != android.os.Process.SYSTEM_UID
+                        && Binder.getCallingUid() != android.os.Process.ROOT_UID) {
+                    service.mContext.enforceCallingPermission(
+                            android.Manifest.permission.INTERACT_ACROSS_USERS_FULL,
+                            "Not authorized to query cross-user IO stats");
+                }
+                if (service.mIoOveruseHandler != null) {
+                    return service.mIoOveruseHandler.getAllResourceOveruseStats(
+                            resourceOveruseFlag, minimumStatsFlag, maxStatsPeriod);
+                }
+            }
+            return Collections.emptyList();
         }
 
         @Override
@@ -854,23 +989,38 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
                 int resourceOveruseFlag,
                 int maxStatsPeriod) {
             getResourceOveruseStatsForUserPackage_enforcePermission();
-            if (mIoOveruseHandler == null) return null;
-            return mIoOveruseHandler.getResourceOveruseStatsForUserPackage(
-                    packageName, userHandle, resourceOveruseFlag, maxStatsPeriod);
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null) {
+                if (Binder.getCallingUid() != android.os.Process.SYSTEM_UID
+                        && Binder.getCallingUid() != android.os.Process.ROOT_UID
+                        && android.os.UserHandle.getUserId(Binder.getCallingUid())
+                                != userHandle.getIdentifier()) {
+                    service.mContext.enforceCallingPermission(
+                            android.Manifest.permission.INTERACT_ACROSS_USERS_FULL,
+                            "Not authorized to query cross-user IO stats");
+                }
+                if (service.mIoOveruseHandler != null) {
+                    return service.mIoOveruseHandler.getResourceOveruseStatsForUserPackage(
+                            packageName, userHandle, resourceOveruseFlag, maxStatsPeriod);
+                }
+            }
+            return null;
         }
 
         @Override
         public void addResourceOveruseListener(
                 int resourceOveruseFlag, @NonNull IResourceOveruseListener listener) {
-            if (mIoOveruseHandler != null) {
-                mIoOveruseHandler.addResourceOveruseListener(resourceOveruseFlag, listener);
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null && service.mIoOveruseHandler != null) {
+                service.mIoOveruseHandler.addResourceOveruseListener(resourceOveruseFlag, listener);
             }
         }
 
         @Override
         public void removeResourceOveruseListener(@NonNull IResourceOveruseListener listener) {
-            if (mIoOveruseHandler != null) {
-                mIoOveruseHandler.removeResourceOveruseListener(listener);
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null && service.mIoOveruseHandler != null) {
+                service.mIoOveruseHandler.removeResourceOveruseListener(listener);
             }
         }
 
@@ -879,8 +1029,9 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         public void addResourceOveruseListenerForSystem(
                 int resourceOveruseFlag, @NonNull IResourceOveruseListener listener) {
             addResourceOveruseListenerForSystem_enforcePermission();
-            if (mIoOveruseHandler != null) {
-                mIoOveruseHandler.addResourceOveruseListenerForSystem(
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null && service.mIoOveruseHandler != null) {
+                service.mIoOveruseHandler.addResourceOveruseListenerForSystem(
                         resourceOveruseFlag, listener);
             }
         }
@@ -890,8 +1041,9 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         public void removeResourceOveruseListenerForSystem(
                 @NonNull IResourceOveruseListener listener) {
             removeResourceOveruseListenerForSystem_enforcePermission();
-            if (mIoOveruseHandler != null) {
-                mIoOveruseHandler.removeResourceOveruseListenerForSystem(listener);
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null && service.mIoOveruseHandler != null) {
+                service.mIoOveruseHandler.removeResourceOveruseListenerForSystem(listener);
             }
         }
 
@@ -900,8 +1052,20 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         public void setKillablePackageAsUser(
                 String packageName, UserHandle userHandle, boolean isKillable) {
             setKillablePackageAsUser_enforcePermission();
-            if (mIoOveruseHandler != null) {
-                mIoOveruseHandler.setKillablePackageAsUser(packageName, userHandle, isKillable);
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null) {
+                if (Binder.getCallingUid() != android.os.Process.SYSTEM_UID
+                        && Binder.getCallingUid() != android.os.Process.ROOT_UID
+                        && android.os.UserHandle.getUserId(Binder.getCallingUid())
+                                != userHandle.getIdentifier()) {
+                    service.mContext.enforceCallingPermission(
+                            android.Manifest.permission.INTERACT_ACROSS_USERS_FULL,
+                            "Not authorized to modify cross-user IO stats");
+                }
+                if (service.mIoOveruseHandler != null) {
+                    service.mIoOveruseHandler.setKillablePackageAsUser(
+                            packageName, userHandle, isKillable);
+                }
             }
         }
 
@@ -910,8 +1074,21 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         @EnforcePermission(PERMISSION_CONTROL_TV_WATCHDOG_CONFIG)
         public List<PackageKillableState> getPackageKillableStatesAsUser(UserHandle user) {
             getPackageKillableStatesAsUser_enforcePermission();
-            if (mIoOveruseHandler == null) return Collections.emptyList();
-            return mIoOveruseHandler.getPackageKillableStatesAsUser(user);
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null) {
+                if (Binder.getCallingUid() != android.os.Process.SYSTEM_UID
+                        && Binder.getCallingUid() != android.os.Process.ROOT_UID
+                        && android.os.UserHandle.getUserId(Binder.getCallingUid())
+                                != user.getIdentifier()) {
+                    service.mContext.enforceCallingPermission(
+                            android.Manifest.permission.INTERACT_ACROSS_USERS_FULL,
+                            "Not authorized to query cross-user IO stats");
+                }
+                if (service.mIoOveruseHandler != null) {
+                    return service.mIoOveruseHandler.getPackageKillableStatesAsUser(user);
+                }
+            }
+            return Collections.emptyList();
         }
 
         @Override
@@ -920,8 +1097,9 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
                 List<ResourceOveruseConfiguration> configurations, int resourceOveruseFlag)
                 throws RemoteException {
             setResourceOveruseConfigurations_enforcePermission();
-            if (mIoOveruseHandler == null) return RETURN_CODE_ERROR;
-            return mIoOveruseHandler.setResourceOveruseConfigurations(
+            TvWatchdogService service = mServiceRef.get();
+            if (service == null || service.mIoOveruseHandler == null) return RETURN_CODE_ERROR;
+            return service.mIoOveruseHandler.setResourceOveruseConfigurations(
                     configurations, resourceOveruseFlag);
         }
 
@@ -935,8 +1113,10 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         public List<ResourceOveruseConfiguration> getResourceOveruseConfigurations(
                 int resourceOveruseFlag) {
             getResourceOveruseConfigurations_enforcePermission();
-            if (mIoOveruseHandler == null) return Collections.emptyList();
-            return mIoOveruseHandler.getResourceOveruseConfigurations(resourceOveruseFlag);
+            TvWatchdogService service = mServiceRef.get();
+            if (service == null || service.mIoOveruseHandler == null)
+                return Collections.emptyList();
+            return service.mIoOveruseHandler.getResourceOveruseConfigurations(resourceOveruseFlag);
         }
     }
 

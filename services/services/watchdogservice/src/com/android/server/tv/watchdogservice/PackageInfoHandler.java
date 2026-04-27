@@ -69,6 +69,64 @@ public class PackageInfoHandler {
         mPackageManager = packageManager;
     }
 
+    /** Cleans up the cache when a user is removed. */
+    public void onUserRemoved(int userId) {
+        synchronized (mLock) {
+            for (int i = mGenericPackageNameByUid.size() - 1; i >= 0; i--) {
+                if (UserHandle.getUserId(mGenericPackageNameByUid.keyAt(i)) == userId) {
+                    mGenericPackageNameByUid.removeAt(i);
+                }
+            }
+            for (int i = mPackagesBySharedUid.size() - 1; i >= 0; i--) {
+                if (UserHandle.getUserId(mPackagesBySharedUid.keyAt(i)) == userId) {
+                    mPackagesBySharedUid.removeAt(i);
+                }
+            }
+        }
+    }
+
+    /** Cleans up the cache when a package is removed. */
+    public void onPackageRemoved(String packageName, int uid, boolean isFullyRemoved) {
+        if (packageName == null) return;
+
+        synchronized (mLock) {
+            String genericPackageName;
+
+            // If fully uninstalled, wipe the global caches to prevent memory leaks.
+            // If only removed for one user, just .get() it to preserve it for other users.
+            if (isFullyRemoved) {
+                genericPackageName = mGenericPackageNameByPackage.remove(packageName);
+
+                // Clear from Component Type cache
+                if (genericPackageName != null
+                        && !genericPackageName.startsWith(SHARED_PACKAGE_PREFIX)) {
+                    for (int i = 0; i < mGenericPackageNamesByComponentType.size(); i++) {
+                        ArraySet<String> packages = mGenericPackageNamesByComponentType.valueAt(i);
+                        if (packages != null) {
+                            packages.remove(genericPackageName);
+                        }
+                    }
+                }
+            } else {
+                genericPackageName = mGenericPackageNameByPackage.get(packageName);
+            }
+
+            // Always clear the per-UID mappings because this specific UID is dead
+            if (genericPackageName != null
+                    && !genericPackageName.startsWith(SHARED_PACKAGE_PREFIX)) {
+                if (genericPackageName.equals(mGenericPackageNameByUid.get(uid))) {
+                    mGenericPackageNameByUid.remove(uid);
+                }
+            }
+
+            // Evict shared UID caches containing the removed package.
+            List<String> pkgs = mPackagesBySharedUid.get(uid);
+            if (pkgs != null && pkgs.contains(packageName)) {
+                mPackagesBySharedUid.remove(uid);
+            }
+        }
+    }
+
     /**
      * Returns the generic package names for the given UIDs.
      *

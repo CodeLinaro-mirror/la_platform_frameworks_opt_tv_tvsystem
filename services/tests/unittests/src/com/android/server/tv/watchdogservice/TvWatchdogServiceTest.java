@@ -1,6 +1,17 @@
 /*
- * Copyright 2025 The Android Open Source Project
- * ...
+ * Copyright 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 
 package com.android.server.tv.watchdogservice;
@@ -9,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
@@ -22,6 +34,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.app.NotificationManager;
 import android.automotive.watchdog.internal.PowerCycle;
 import android.automotive.watchdog.internal.StateType;
 import android.automotive.watchdog.internal.UserState;
@@ -30,6 +43,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.tv.flags.Flags;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -63,6 +77,7 @@ import java.util.List;
 /** Unit tests for { @link TvWatchdogService}. */
 @Presubmit
 @RunWith(AndroidJUnit4.class)
+@SuppressWarnings("GuardedBy")
 public class TvWatchdogServiceTest {
 
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
@@ -79,8 +94,11 @@ public class TvWatchdogServiceTest {
     @Mock private IoOveruseHandler mMockIoOveruseHandler;
     @Mock private CarWatchdogDaemonHelper mMockCarWatchdogDaemonHelper;
     @Mock private WatchdogStorage mMockWatchdogStorage;
+    @Mock private PackageInfoHandler mMockPackageInfoHandler;
     @Mock private PackageManager mMockPackageManager;
     @Mock private UserManager mMockUserManager;
+    @Mock private NotificationManager mMockNotificationManager;
+    @Mock private TvWatchdogHelper mMockTvWatchdogHelper;
 
     public static class TestTvWatchdogService extends TvWatchdogService {
         TestTvWatchdogService(Context context, Injector injector, HandlerThread handlerThread) {
@@ -121,6 +139,9 @@ public class TvWatchdogServiceTest {
         doReturn(Context.USER_SERVICE).when(mContext).getSystemServiceName(UserManager.class);
         doReturn(mMockUserManager).when(mContext).getSystemService(Context.USER_SERVICE);
         doReturn(mMockUserManager).when(mContext).getSystemService(UserManager.class);
+        doReturn(mMockNotificationManager)
+                .when(mContext)
+                .getSystemService(NotificationManager.class);
         doReturn(mContext).when(mContext).createContextAsUser(any(), anyInt());
 
         when(mMockInjector.getContext()).thenReturn(mContext);
@@ -135,6 +156,9 @@ public class TvWatchdogServiceTest {
         mTvWatchdogService.mIoOveruseHandler = mMockIoOveruseHandler;
         mTvWatchdogService.mWatchdogDaemonHelper = mMockCarWatchdogDaemonHelper;
         mTvWatchdogService.mWatchdogStorage = mMockWatchdogStorage;
+        mTvWatchdogService.mPackageInfoHandler = mMockPackageInfoHandler;
+        mTvWatchdogService.mTvWatchdogHelper = mMockTvWatchdogHelper;
+        mTvWatchdogService.mNotificationManager = mMockNotificationManager;
     }
 
     @After
@@ -183,7 +207,6 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testIdleModeChange_toIdle() {
-
         mTvWatchdogService.onStart();
         TestUtils.flushLoopers(mTestLooperManager);
 
@@ -212,9 +235,8 @@ public class TvWatchdogServiceTest {
         mTvWatchdogService.mIsConnectedToDaemon = false;
         reset(mMockCarWatchdogDaemonHelper);
 
-        UserHandle mockUserHandle = mock(UserHandle.class);
-        when(mockUserHandle.getIdentifier()).thenReturn(10);
-        when(mMockUserManager.getUserHandles(false)).thenReturn(Arrays.asList(mockUserHandle));
+        // Ensure UserManager returns users
+        when(mMockUserManager.getUserHandles(false)).thenReturn(Arrays.asList(UserHandle.of(10)));
         when(mMockUserManager.isUserRunning(any(UserHandle.class))).thenReturn(true);
 
         mTvWatchdogService.onDaemonConnectionChange(true);
@@ -243,6 +265,12 @@ public class TvWatchdogServiceTest {
         mTvWatchdogService.onStart();
         TestUtils.flushLoopers(mTestLooperManager);
 
+        // Inject active notification for deadlock fix testing
+        int notificationId = 1234;
+        String uniqueId = "10" + IoOveruseHandler.USER_PACKAGE_SEPARATOR + "com.test.pkg";
+        mTvWatchdogService.mActiveUserNotifications.add(uniqueId);
+        mTvWatchdogService.mActiveUserNotificationsByNotificationId.put(notificationId, uniqueId);
+
         Intent intent = new Intent(Intent.ACTION_USER_REMOVED);
         intent.putExtra(Intent.EXTRA_USER, UserHandle.of(10));
 
@@ -252,6 +280,10 @@ public class TvWatchdogServiceTest {
         verify(mMockCarWatchdogDaemonHelper)
                 .notifySystemStateChange(StateType.USER_STATE, 10, UserState.USER_STATE_REMOVED);
         verify(mMockIoOveruseHandler).deleteUser(10);
+        verify(mMockPackageInfoHandler).onUserRemoved(10);
+        verify(mMockTvWatchdogHelper).onUserRemoved(10);
+        verify(mMockNotificationManager)
+                .cancelAsUser(eq("com.test.pkg"), eq(notificationId), eq(UserHandle.of(10)));
     }
 
     @Test
@@ -288,12 +320,66 @@ public class TvWatchdogServiceTest {
         mTvWatchdogService.mBroadcastReceiver.onReceive(mContext, intent);
         TestUtils.flushLoopers(mTestLooperManager);
 
+        verify(mMockIoOveruseHandler).writeToDatabase();
         verify(mMockCarWatchdogDaemonHelper)
                 .notifySystemStateChange(
                         StateType.POWER_CYCLE, PowerCycle.POWER_CYCLE_SHUTDOWN_ENTER, -1);
 
         verify(mMockCarWatchdogDaemonHelper).disconnect();
         verify(mContext).unregisterReceiver(eq(receiver));
+    }
+
+    @Test
+    public void testBroadcastReceiver_onPackageChanged() throws Exception {
+        mTvWatchdogService.onStart();
+        TestUtils.flushLoopers(mTestLooperManager);
+
+        Intent intent = new Intent(Intent.ACTION_PACKAGE_CHANGED);
+        mTvWatchdogService.mBroadcastReceiver.onReceive(mContext, intent);
+        TestUtils.flushLoopers(mTestLooperManager);
+
+        verify(mMockIoOveruseHandler).processActionPackageChanged(intent);
+    }
+
+    @Test
+    public void testBroadcastReceiver_onPackageRemoved() throws Exception {
+        mTvWatchdogService.onStart();
+        TestUtils.flushLoopers(mTestLooperManager);
+
+        int testUid = UserHandle.getUid(10, 10001);
+        int notificationId = 1234;
+        String uniqueId = "10" + IoOveruseHandler.USER_PACKAGE_SEPARATOR + "com.test.pkg";
+        mTvWatchdogService.mActiveUserNotifications.add(uniqueId);
+        mTvWatchdogService.mActiveUserNotificationsByNotificationId.put(notificationId, uniqueId);
+
+        Intent intent = new Intent(Intent.ACTION_PACKAGE_REMOVED);
+        intent.setData(Uri.parse("package:com.test.pkg"));
+        intent.putExtra(Intent.EXTRA_REPLACING, false);
+        intent.putExtra(Intent.EXTRA_UID, testUid);
+
+        mTvWatchdogService.mBroadcastReceiver.onReceive(mContext, intent);
+        TestUtils.flushLoopers(mTestLooperManager);
+
+        verify(mMockPackageInfoHandler)
+                .onPackageRemoved(eq("com.test.pkg"), eq(testUid), anyBoolean());
+        verify(mMockTvWatchdogHelper).onPackageRemoved("com.test.pkg", 10);
+
+        assertThat(mTvWatchdogService.mActiveUserNotifications).isEmpty();
+        assertThat(mTvWatchdogService.mActiveUserNotificationsByNotificationId.size()).isEqualTo(0);
+    }
+
+    @Test
+    public void testBroadcastReceiver_onNotificationDismissed() throws Exception {
+        mTvWatchdogService.onStart();
+        TestUtils.flushLoopers(mTestLooperManager);
+
+        Intent intent = new Intent(TvWatchdogHelper.ACTION_NOTIFICATION_DISMISSED);
+        intent.putExtra(TvWatchdogHelper.EXTRA_NOTIFICATION_ID, 123);
+
+        mTvWatchdogService.mBroadcastReceiver.onReceive(mContext, intent);
+        TestUtils.flushLoopers(mTestLooperManager);
+
+        verify(mTvWatchdogService).onNotificationDismissed(123);
     }
 
     @Test
@@ -318,32 +404,6 @@ public class TvWatchdogServiceTest {
         verify(mMockCarWatchdogDaemonHelper)
                 .notifySystemStateChange(
                         StateType.POWER_CYCLE, PowerCycle.POWER_CYCLE_SHUTDOWN_PREPARE, -1);
-    }
-
-    @Test
-    public void testBroadcastReceiver_onPackageChanged() throws Exception {
-        mTvWatchdogService.onStart();
-        TestUtils.flushLoopers(mTestLooperManager);
-
-        Intent intent = new Intent(Intent.ACTION_PACKAGE_CHANGED);
-        mTvWatchdogService.mBroadcastReceiver.onReceive(mContext, intent);
-        TestUtils.flushLoopers(mTestLooperManager);
-
-        verify(mMockIoOveruseHandler).processActionPackageChanged(intent);
-    }
-
-    @Test
-    public void testBroadcastReceiver_onNotificationDismissed() throws Exception {
-        mTvWatchdogService.onStart();
-        TestUtils.flushLoopers(mTestLooperManager);
-
-        Intent intent = new Intent(TvWatchdogHelper.ACTION_NOTIFICATION_DISMISSED);
-        intent.putExtra(TvWatchdogHelper.EXTRA_NOTIFICATION_ID, 123);
-
-        mTvWatchdogService.mBroadcastReceiver.onReceive(mContext, intent);
-        TestUtils.flushLoopers(mTestLooperManager);
-
-        verify(mTvWatchdogService).onNotificationDismissed(123);
     }
 
     @Test
@@ -414,21 +474,24 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_getResourceOveruseStats() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         binder.getResourceOveruseStats(0, 0);
         verify(mMockIoOveruseHandler).getResourceOveruseStats(0, 0);
     }
 
     @Test
     public void testBinder_getAllResourceOveruseStats() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         binder.getAllResourceOveruseStats(0, 0, 0);
         verify(mMockIoOveruseHandler).getAllResourceOveruseStats(0, 0, 0);
     }
 
     @Test
     public void testBinder_getResourceOveruseStatsForUserPackage() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         UserHandle userHandle = UserHandle.of(10);
         binder.getResourceOveruseStatsForUserPackage("test.package", userHandle, 0, 0);
         verify(mMockIoOveruseHandler)
@@ -437,7 +500,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_addResourceOveruseListener() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         IResourceOveruseListener listener = mock(IResourceOveruseListener.class);
         binder.addResourceOveruseListener(0, listener);
         verify(mMockIoOveruseHandler).addResourceOveruseListener(0, listener);
@@ -445,7 +509,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_removeResourceOveruseListener() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         IResourceOveruseListener listener = mock(IResourceOveruseListener.class);
         binder.removeResourceOveruseListener(listener);
         verify(mMockIoOveruseHandler).removeResourceOveruseListener(listener);
@@ -453,7 +518,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_addResourceOveruseListenerForSystem() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         IResourceOveruseListener listener = mock(IResourceOveruseListener.class);
         binder.addResourceOveruseListenerForSystem(0, listener);
         verify(mMockIoOveruseHandler).addResourceOveruseListenerForSystem(0, listener);
@@ -461,7 +527,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_removeResourceOveruseListenerForSystem() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         IResourceOveruseListener listener = mock(IResourceOveruseListener.class);
         binder.removeResourceOveruseListenerForSystem(listener);
         verify(mMockIoOveruseHandler).removeResourceOveruseListenerForSystem(listener);
@@ -469,7 +536,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_setKillablePackageAsUser() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         UserHandle userHandle = UserHandle.of(10);
         binder.setKillablePackageAsUser("test.package", userHandle, true);
         verify(mMockIoOveruseHandler).setKillablePackageAsUser("test.package", userHandle, true);
@@ -477,7 +545,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_getPackageKillableStatesAsUser() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         UserHandle userHandle = UserHandle.of(10);
         binder.getPackageKillableStatesAsUser(userHandle);
         verify(mMockIoOveruseHandler).getPackageKillableStatesAsUser(userHandle);
@@ -485,7 +554,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_setResourceOveruseConfigurations() throws Exception {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         List<ResourceOveruseConfiguration> configs = Collections.emptyList();
         binder.setResourceOveruseConfigurations(configs, 0);
         verify(mMockIoOveruseHandler).setResourceOveruseConfigurations(configs, 0);
@@ -493,7 +563,8 @@ public class TvWatchdogServiceTest {
 
     @Test
     public void testBinder_getResourceOveruseConfigurations() {
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         binder.getResourceOveruseConfigurations(0);
         verify(mMockIoOveruseHandler).getResourceOveruseConfigurations(0);
     }
@@ -544,7 +615,8 @@ public class TvWatchdogServiceTest {
         when(mContext.checkCallingOrSelfPermission(android.Manifest.permission.DUMP))
                 .thenReturn(PackageManager.PERMISSION_DENIED);
 
-        TvWatchdogService.TvWatchdogBinder binder = mTvWatchdogService.new TvWatchdogBinder();
+        TvWatchdogService.TvWatchdogBinder binder =
+                new TvWatchdogService.TvWatchdogBinder(mTvWatchdogService);
         PrintWriter writer = mock(PrintWriter.class);
         binder.dump(new FileDescriptor(), writer, null);
 

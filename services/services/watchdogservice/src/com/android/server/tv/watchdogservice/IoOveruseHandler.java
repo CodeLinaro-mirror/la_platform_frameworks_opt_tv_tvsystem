@@ -504,8 +504,9 @@ public class IoOveruseHandler {
 
         final PowerManager.WakeLock wakeLock;
         if (mPowerManager != null) {
-            wakeLock = mPowerManager.newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK, "TvWatchdog:IoOveruseHandling");
+            wakeLock =
+                    mPowerManager.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK, "TvWatchdog:IoOveruseHandling");
         } else {
             Slogf.w(TAG, "PowerManager is null. Cannot acquire WakeLock for mitigation.");
             wakeLock = null;
@@ -3152,8 +3153,8 @@ public class IoOveruseHandler {
          * @param packages Disabled packages for which the user must be notified.
          * @return List of packages for which user notifications were successfully sent.
          */
-        @Nullable
-        List<String> sendUserNotifications(@UserIdInt int userId, List<String> packages);
+        @NonNull
+        List<String> sendUserNotifications(@UserIdInt int userId, @NonNull List<String> packages);
 
         /**
          * Check {@link PackageManager#getApplicationEnabledSetting(String, int)}.

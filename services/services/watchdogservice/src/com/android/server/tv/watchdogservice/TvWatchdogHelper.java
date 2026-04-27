@@ -17,7 +17,6 @@
 package com.android.server.tv.watchdogservice;
 
 import android.annotation.NonNull;
-import android.annotation.Nullable;
 import android.annotation.RequiresPermission;
 import android.annotation.UserIdInt;
 import android.app.ActivityManagerInternal;
@@ -29,20 +28,23 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.pm.PackageManager.NameNotFoundException;
 import android.os.RemoteException;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.ArraySet;
+import android.util.SparseArray;
 import android.util.StatsEvent;
 
-import com.android.tv.resources.R;
+import com.android.internal.annotations.GuardedBy;
+import com.android.internal.os.BackgroundThread;
 import com.android.internal.util.FrameworkStatsLog;
 import com.android.server.LocalServices;
 import com.android.server.utils.Slogf;
+import com.android.tv.resources.R;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
@@ -88,10 +90,14 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
     private final NotificationManager mNotificationManager;
     private final boolean mDebug;
     private final Object mSettingsLock = new Object();
-    private final ActivityManagerInternal mActivityManagerInternal;
+
+    @GuardedBy("mSettingsLock")
+    private final SparseArray<Context> mUserContexts = new SparseArray<>();
+
+    private volatile ActivityManagerInternal mActivityManagerInternal;
 
     public TvWatchdogHelper(Context context, Callback callback, boolean debug) {
-        this(context, callback, debug, LocalServices.getService(ActivityManagerInternal.class));
+        this(context, callback, debug, null);
     }
 
     TvWatchdogHelper(
@@ -106,25 +112,20 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
         mActivityManagerInternal = activityManagerInternal;
     }
 
-    // --- IoOveruseHelper Implementation ---
+    // IoOveruseHelper implementation
 
     /**
      * Returns whether the device is in idle mode.
      *
      * @return {@code true} if the device is idle, {@code false} otherwise.
      */
+    @Override
     public boolean isInIdleMode() {
         return mCallback.isDeviceIdle();
     }
 
-    /**
-     * Records a kill event to the system log for debugging purposes.
-     *
-     * @param packageName The package name of the killed application.
-     * @param userId The user ID of the killed application.
-     * @param totalTimesKilled Total times this package has been killed for overuse.
-     * @param isPackageDisabled Whether the package was disabled as a result of the kill.
-     */
+    /** Records a kill event to the system log for debugging purposes. */
+    @Override
     public void writeKillEventLog(
             String packageName,
             int userId,
@@ -144,27 +145,32 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
     }
 
     /** Called when a package previously disabled for overuse is re-enabled by the user. */
+    @Override
     public void onPackageEnabledLocked(String packageName, int userId) {
-        updateSecureSettingString(packageName, userId, false);
+        // Offload Settings provider IPC to background thread to avoid holding IoOveruseHandler lock
+        BackgroundThread.getHandler()
+                .post(() -> updateSecureSettingString(packageName, userId, false));
     }
 
     /** Called when a package is disabled for resource overuse. */
+    @Override
     public void onPackageDisabledLocked(String packageName, int userId) {
-        updateSecureSettingString(packageName, userId, true);
+        // Offload Settings provider IPC to background thread to avoid holding IoOveruseHandler lock
+        BackgroundThread.getHandler()
+                .post(() -> updateSecureSettingString(packageName, userId, true));
+    }
+
+    /** Cleans up settings when a package is removed from the system. */
+    public void onPackageRemoved(String packageName, int userId) {
+        // Remove package from the settings list if it was previously disabled
+        BackgroundThread.getHandler()
+                .post(() -> updateSecureSettingString(packageName, userId, false));
     }
 
     /** Helper method to modify the semicolon-separated list of disabled packages. */
     private void updateSecureSettingString(String packageName, int userId, boolean shouldAdd) {
         synchronized (mSettingsLock) {
-            final ContentResolver contentResolver;
-            try {
-                contentResolver =
-                        mContext.createPackageContextAsUser("android", 0, UserHandle.of(userId))
-                                .getContentResolver();
-            } catch (NameNotFoundException e) {
-                Slogf.e(TAG, "Failed to create package context for user " + userId, e);
-                return;
-            }
+            final ContentResolver contentResolver = getUserContext(userId).getContentResolver();
 
             String currentSetting =
                     getSecureStringSettingForUser(
@@ -179,7 +185,8 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
                 putSecureStringSetting(
                         contentResolver,
                         TvWatchdogSettings.Secure.KEY_PACKAGES_DISABLED_ON_RESOURCE_OVERUSE,
-                        newSetting);
+                        newSetting,
+                        userId);
                 if (mDebug) {
                     Slogf.d(
                             TAG,
@@ -193,12 +200,14 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
     }
 
     /** Logs I/O overuse stats metrics with {@link FrameworkStatsLog}. */
+    @Override
     public void logIoOveruseStatsReported(int uid, byte[] ioOveruseStats) {
         FrameworkStatsLog.write(
                 FrameworkStatsLog.CAR_WATCHDOG_IO_OVERUSE_STATS_REPORTED, uid, ioOveruseStats);
     }
 
     /** Logs I/O overuse kill stats metrics with {@link FrameworkStatsLog}. */
+    @Override
     public void logKillStatsReported(
             int uid,
             int uidState,
@@ -217,31 +226,36 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
     }
 
     /** Builds a system-wide I/O usage summary stats event for statsd to pull. */
+    @Override
     public StatsEvent buildSystemIoUsageSummaryStatsEvent(byte[] summary, long startTime) {
         return FrameworkStatsLog.buildStatsEvent(
                 FrameworkStatsLog.CAR_WATCHDOG_SYSTEM_IO_USAGE_SUMMARY, summary, startTime);
     }
 
     /** Builds a per-UID I/O usage summary stats event for statsd to pull. */
+    @Override
     public StatsEvent buildUidIoUsageSummaryStatsEvent(int uid, byte[] summary, long startTime) {
         return FrameworkStatsLog.buildStatsEvent(
                 FrameworkStatsLog.CAR_WATCHDOG_UID_IO_USAGE_SUMMARY, uid, summary, startTime);
     }
 
     /** Gets the current enabled setting for an application for a specific user. */
+    @Override
     public int getApplicationEnabledSettingForUser(
             @NonNull String packageName, @UserIdInt int userId) throws RemoteException {
         try {
-            Context userContext =
-                    mContext.createPackageContextAsUser(
-                            mContext.getPackageName(), 0, UserHandle.of(userId));
+            Context userContext;
+            synchronized (mSettingsLock) {
+                userContext = getUserContext(userId);
+            }
             return userContext.getPackageManager().getApplicationEnabledSetting(packageName);
-        } catch (NameNotFoundException | IllegalArgumentException e) {
+        } catch (IllegalArgumentException e) {
             return PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
         }
     }
 
     /** Sets the enabled setting for an application for a specific user. */
+    @Override
     @RequiresPermission(android.Manifest.permission.CHANGE_COMPONENT_ENABLED_STATE)
     public void setApplicationEnabledSettingForUser(
             @NonNull String packageName,
@@ -251,30 +265,60 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
             @NonNull String callingPackage)
             throws RemoteException {
         try {
-            Context userContext =
-                    mContext.createPackageContextAsUser(
-                            mContext.getPackageName(), 0, UserHandle.of(userId));
+            Context userContext;
+            synchronized (mSettingsLock) {
+                userContext = getUserContext(userId);
+            }
             userContext
                     .getPackageManager()
                     .setApplicationEnabledSetting(packageName, newState, flags);
-        } catch (NameNotFoundException e) {
-            Slogf.e(TAG, "Failed to create user context for setting enabled state", e);
+        } catch (IllegalArgumentException e) {
+            Slogf.e(TAG, "Failed to set enabled state for package: " + packageName, e);
         }
     }
 
-    /**
-     * Sends notifications to the user about packages that have overused resources.
-     *
-     * @param userId The user to notify. This must be the current foreground user.
-     * @param packages A list of package names to send notifications for.
-     * @return A list of packages for which notifications were successfully sent.
-     */
-    @Nullable
-    public List<String> sendUserNotifications(@UserIdInt int userId, List<String> packages) {
-        if (mActivityManagerInternal == null
-                || mActivityManagerInternal.getCurrentUserId() != userId) {
+    @GuardedBy("mSettingsLock")
+    private Context getUserContext(int userId) {
+        Context userContext = mUserContexts.get(userId);
+        if (userContext == null) {
+            userContext = mContext.createContextAsUser(UserHandle.of(userId), 0);
+            mUserContexts.put(userId, userContext);
+        }
+        return userContext;
+    }
+
+    /** Cleans up the user context cache when a user is removed from the device. */
+    public void onUserRemoved(@UserIdInt int userId) {
+        synchronized (mSettingsLock) {
+            mUserContexts.remove(userId);
+        }
+    }
+
+    private ActivityManagerInternal getActivityManagerInternal() {
+        ActivityManagerInternal activityManagerInternal = mActivityManagerInternal;
+        if (activityManagerInternal == null) {
+            synchronized (mSettingsLock) {
+                activityManagerInternal = mActivityManagerInternal;
+                if (activityManagerInternal == null) {
+                    activityManagerInternal =
+                            LocalServices.getService(ActivityManagerInternal.class);
+                    mActivityManagerInternal = activityManagerInternal;
+                }
+            }
+        }
+        return activityManagerInternal;
+    }
+
+    /** Sends notifications to the user about packages that have overused resources. */
+    @Override
+    @NonNull
+    public List<String> sendUserNotifications(
+            @UserIdInt int userId, @NonNull List<String> packages) {
+        ActivityManagerInternal activityManagerInternal = getActivityManagerInternal();
+        if (activityManagerInternal == null
+                || activityManagerInternal.getCurrentUserId() != userId) {
             Slogf.w(TAG, "Cannot send notification for non-current user " + userId);
-            return null;
+            return new ArrayList<>();
         }
 
         List<String> notifiedPackages = new ArrayList<>();
@@ -300,16 +344,14 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
         return notifiedPackages;
     }
 
-    /**
-     * Creates and displays a resource overuse notification.
-     *
-     * @param notificationId The unique integer ID for this notification.
-     * @param packageName The package the notification is for.
-     * @param userHandle The user who should see the notification.
-     * @return {@code true} if the notification was posted successfully, {@code false} otherwise.
-     */
+    /** Creates and displays a resource overuse notification. */
     protected boolean postNotification(
             int notificationId, String packageName, UserHandle userHandle) {
+        if (mNotificationManager == null) {
+            Slogf.w(TAG, "NotificationManager is null, cannot post notification");
+            return false;
+        }
+
         final String channelName =
                 mContext.getString(R.string.tv_watchdog_notification_channel_name);
         mNotificationManager.createNotificationChannel(
@@ -330,6 +372,7 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
                         notificationId,
                         deleteIntent,
                         PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
         Notification notification =
                 new Notification.Builder(mContext, NOTIFICATION_CHANNEL_ID)
                         .setContentTitle(title)
@@ -356,7 +399,7 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
     }
 
     protected void putSecureStringSetting(
-            ContentResolver contentResolver, String name, String value) {
-        Settings.Secure.putString(contentResolver, name, value);
+            ContentResolver contentResolver, String name, String value, @UserIdInt int userId) {
+        Settings.Secure.putStringForUser(contentResolver, name, value, userId);
     }
 }
