@@ -269,6 +269,9 @@ public class IoOveruseHandler {
     private boolean mIsConnectedToDaemon;
 
     @GuardedBy("mLock")
+    private boolean mIsWatchdogEnabled = true;
+
+    @GuardedBy("mLock")
     private @UxStateType int mCurrentUxState = UX_STATE_NO_DISTRACTION;
 
     @GuardedBy("mLock")
@@ -304,6 +307,46 @@ public class IoOveruseHandler {
         mPackageKillableStateResetDays = packageKillableStateResetDays;
         mRecurringOverusePeriodInDays = recurringOverusePeriodInDays;
         mRecurringOveruseTimes = recurringOveruseTimes;
+    }
+
+    public void setWatchdogEnabled(boolean isEnabled) {
+        synchronized (mLock) {
+            mIsWatchdogEnabled = isEnabled;
+        }
+    }
+
+    public void revertAllWatchdogActions() {
+        List<Pair<Integer, String>> packagesToEnable = new ArrayList<>();
+
+        synchronized (mLock) {
+            for (int i = 0; i < mDisabledUserPackagesByUserId.size(); i++) {
+                int userId = mDisabledUserPackagesByUserId.keyAt(i);
+                ArraySet<String> packages = mDisabledUserPackagesByUserId.valueAt(i);
+                if (packages != null) {
+                    for (int j = 0; j < packages.size(); j++) {
+                        packagesToEnable.add(new Pair<>(userId, packages.valueAt(j)));
+                    }
+                }
+            }
+            mActionableUserPackages.clear();
+            mUserNotifiablePackages.clear();
+        }
+
+        for (int i = 0; i < packagesToEnable.size(); i++) {
+            Pair<Integer, String> pkgInfo = packagesToEnable.get(i);
+            int userId = pkgInfo.first;
+            String pkg = pkgInfo.second;
+            try {
+                mIoOveruseHelper.setApplicationEnabledSettingForUser(
+                        pkg,
+                        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                        0,
+                        userId,
+                        mContext.getPackageName());
+            } catch (RemoteException e) {
+                Slogf.e(TAG, "Failed to re-enable package " + pkg + " for user " + userId, e);
+            }
+        }
     }
 
     /** Initializes the handler. */
@@ -1179,8 +1222,10 @@ public class IoOveruseHandler {
                         + ")");
         try {
             try {
-                if (mIoOveruseHelper.getApplicationEnabledSettingForUser(packageName, userId)
-                        != COMPONENT_ENABLED_STATE_ENABLED) {
+                int enabledState =
+                        mIoOveruseHelper.getApplicationEnabledSettingForUser(packageName, userId);
+                if (enabledState != COMPONENT_ENABLED_STATE_ENABLED
+                        && enabledState != COMPONENT_ENABLED_STATE_DEFAULT) {
                     return;
                 }
             } catch (Exception e) {
@@ -1984,6 +2029,9 @@ public class IoOveruseHandler {
 
     @GuardedBy("mLock")
     private void performOveruseHandlingLocked() {
+        if (!mIsWatchdogEnabled) {
+            return;
+        }
         if (mCurrentUxState == UX_STATE_NO_DISTRACTION) {
             return;
         }
@@ -2062,7 +2110,7 @@ public class IoOveruseHandler {
         int currentUserId = ActivityManager.getCurrentUser();
         List<String> packages = new ArrayList<>();
         synchronized (mLock) {
-            if (mCurrentUxState == UX_STATE_NO_DISTRACTION) {
+            if (!mIsWatchdogEnabled || mCurrentUxState == UX_STATE_NO_DISTRACTION) {
                 return;
             }
             for (int i = mUserNotifiablePackages.size() - 1; i >= 0; i--) {

@@ -155,6 +155,41 @@ public class IoOveruseHandlerTest {
     }
 
     @Test
+    public void testRevertAllWatchdogActions() throws Exception {
+        mIoOveruseHandler.init();
+
+        // Mock a disabled package
+        android.util.SparseArray<android.util.ArraySet<String>> disabledPackages =
+                new android.util.SparseArray<>();
+        android.util.ArraySet<String> packages = new android.util.ArraySet<>();
+        packages.add("com.test.app");
+        disabledPackages.put(10, packages);
+
+        mIoOveruseHandler.setDisabledUserPackagesByUserId(disabledPackages);
+
+        mIoOveruseHandler.revertAllWatchdogActions();
+
+        verify(mMockIoOveruseHelper)
+                .setApplicationEnabledSettingForUser(
+                        eq("com.test.app"),
+                        eq(android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT),
+                        eq(0),
+                        eq(10),
+                        anyString());
+    }
+
+    @Test
+    public void testWatchdogEnabledShortCircuit_skipsHandling() throws Exception {
+        mIoOveruseHandler.setWatchdogEnabled(false);
+        triggerOveruse(3);
+        mTestableLooper.processAllMessages();
+
+        // Ensure no user notifications were sent and no packages were disabled
+        verify(mMockIoOveruseHelper, never()).sendUserNotifications(anyInt(), any());
+        verify(mMockIoOveruseHelper, never()).onPackageDisabledLocked(anyString(), anyInt());
+    }
+
+    @Test
     public void testReadFromDatabase() {
         verify(mMockWatchdogStorage, atLeastOnce()).getUserPackageSettings();
         verify(mMockWatchdogStorage, atLeastOnce()).getTodayIoUsageStats();
