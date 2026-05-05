@@ -660,13 +660,13 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         filter.addAction(ACTION_USER_REMOVED);
         filter.addAction(ACTION_USER_SWITCHED);
         filter.addAction(ACTION_NOTIFICATION_DISMISSED);
-        mContext.registerReceiver(
+        mContext.registerReceiverForAllUsers(
                 mBroadcastReceiver, filter, null, mServiceHandler, Context.RECEIVER_NOT_EXPORTED);
 
         IntentFilter packageFilter = new IntentFilter(ACTION_PACKAGE_CHANGED);
         packageFilter.addAction(ACTION_PACKAGE_REMOVED);
         packageFilter.addDataScheme("package");
-        mContext.registerReceiver(
+        mContext.registerReceiverForAllUsers(
                 mBroadcastReceiver,
                 packageFilter,
                 null,

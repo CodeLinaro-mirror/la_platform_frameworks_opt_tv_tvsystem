@@ -309,7 +309,7 @@ public class TvWatchdogServiceTest {
 
         // Expect 2 calls
         verify(mContext, times(2))
-                .registerReceiver(
+                .registerReceiverForAllUsers(
                         eq(mTvWatchdogService.mBroadcastReceiver), any(), any(), any(), anyInt());
 
         Intent intent = new Intent(Intent.ACTION_SHUTDOWN);
