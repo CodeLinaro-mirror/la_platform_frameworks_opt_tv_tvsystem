@@ -26,8 +26,6 @@ import android.content.pm.PackageManager;
 
 /**
  * Helper class for {@code PackageManager}.
- *
- * @hide
  */
 @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
 public class PackageManagerHelper {

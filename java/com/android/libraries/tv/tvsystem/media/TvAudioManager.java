@@ -25,8 +25,6 @@ import android.media.AudioManager;
 
 /**
  * Provides access to APIs in {@link AudioManager} that are otherwise @hidden.
- *
- * @hide
  */
 @SystemApi
 public final class TvAudioManager {
@@ -38,7 +36,6 @@ public final class TvAudioManager {
     }
 
     /**
-     * @hide
      * Sets the volume behavior for an audio output device.
      * @see AudioManager#DEVICE_VOLUME_BEHAVIOR_VARIABLE
      * @see AudioManager#DEVICE_VOLUME_BEHAVIOR_FULL
@@ -59,7 +56,6 @@ public final class TvAudioManager {
     }
 
     /**
-     * @hide
      * Returns the volume device behavior for the given audio device
      * @param device the audio device
      * @return the volume behavior for the device

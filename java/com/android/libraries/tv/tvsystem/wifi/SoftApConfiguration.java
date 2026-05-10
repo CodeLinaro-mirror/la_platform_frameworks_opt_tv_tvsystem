@@ -45,8 +45,6 @@ import java.util.concurrent.Executor;
  *
  * Instances of this class are immutable; use {@link SoftApConfiguration.Builder} and its methods to
  * create a new instance.
- *
- * @hide
  */
 @SystemApi
 public final class SoftApConfiguration implements Parcelable {
