@@ -132,6 +132,9 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     boolean mIsDeviceIdle = false;
 
     @GuardedBy("mLock")
+    boolean mIsUserEnabled = true;
+
+    @GuardedBy("mLock")
     int mDisplayState = Display.STATE_UNKNOWN;
 
     @GuardedBy("mLock")
@@ -144,6 +147,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
     private int mCurrentOveruseNotificationIdOffset;
 
     private final Injector mInjector;
+    private android.database.ContentObserver mSettingsObserver;
 
     @VisibleForTesting
     public interface ServicePublisher {
@@ -233,11 +237,104 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         }
         if (phase == SystemService.PHASE_BOOT_COMPLETED) {
             Slogf.d(TAG, "Boot completed. Initializing TV Watchdog IO Overuse handler.");
+
+            mSettingsObserver =
+                    new android.database.ContentObserver(mServiceHandler) {
+                        @Override
+                        public void onChange(boolean selfChange) {
+                            boolean isEnabled =
+                                    Settings.Global.getInt(
+                                                    mContext.getContentResolver(),
+                                                    TvWatchdogSettings.Global
+                                                            .KEY_TV_WATCHDOG_ENABLED,
+                                                    1)
+                                            == 1;
+                            onWatchdogEnabledStateChanged(isEnabled);
+                        }
+                    };
+            mContext.getContentResolver()
+                    .registerContentObserver(
+                            Settings.Global.getUriFor(
+                                    TvWatchdogSettings.Global.KEY_TV_WATCHDOG_ENABLED),
+                            false,
+                            mSettingsObserver,
+                            UserHandle.USER_ALL);
+
+            // Init state
+            boolean isEnabled =
+                    Settings.Global.getInt(
+                                    mContext.getContentResolver(),
+                                    TvWatchdogSettings.Global.KEY_TV_WATCHDOG_ENABLED,
+                                    1)
+                            == 1;
+            synchronized (mLock) {
+                // Force state change evaluation on boot
+                mIsUserEnabled = !isEnabled;
+            }
+            onWatchdogEnabledStateChanged(isEnabled);
+
             if (mIoOveruseHandler != null) {
                 mServiceHandler.post(mIoOveruseHandler::init);
             }
             mServiceHandler.post(this::subscribeToDisplayChanges);
             mServiceHandler.post(this::subscribeBroadcastReceiver);
+        }
+    }
+
+    @VisibleForTesting
+    void onWatchdogEnabledStateChanged(boolean isEnabled) {
+        synchronized (mLock) {
+            if (mIsUserEnabled == isEnabled) {
+                return;
+            }
+            mIsUserEnabled = isEnabled;
+        }
+
+        Slogf.i(TAG, "TV Watchdog enabled state changed to: " + isEnabled);
+
+        if (mIoOveruseHandler != null) {
+            mIoOveruseHandler.setWatchdogEnabled(isEnabled);
+        }
+
+        if (isEnabled) {
+            if (mWatchdogDaemonHelper != null) {
+                mWatchdogDaemonHelper.connect();
+            }
+        } else {
+            unregisterFromDaemon();
+            if (mWatchdogDaemonHelper != null) {
+                mWatchdogDaemonHelper.disconnect();
+            }
+
+            List<Pair<String, Integer>> notificationsToCancel = new ArrayList<>();
+            synchronized (mLock) {
+                for (int i = mActiveUserNotificationsByNotificationId.size() - 1; i >= 0; i--) {
+                    int notificationId = mActiveUserNotificationsByNotificationId.keyAt(i);
+                    String userPackageUniqueId =
+                            mActiveUserNotificationsByNotificationId.valueAt(i);
+                    if (userPackageUniqueId != null) {
+                        int separatorIndex =
+                                userPackageUniqueId.indexOf(
+                                        IoOveruseHandler.USER_PACKAGE_SEPARATOR);
+                        if (separatorIndex != -1) {
+                            String packageName = userPackageUniqueId.substring(separatorIndex + 1);
+                            notificationsToCancel.add(new Pair<>(packageName, notificationId));
+                        }
+                    }
+                }
+                mActiveUserNotificationsByNotificationId.clear();
+                mActiveUserNotifications.clear();
+            }
+
+            if (!notificationsToCancel.isEmpty()) {
+                NotificationManager notificationManager =
+                        mContext.getSystemService(NotificationManager.class);
+                if (notificationManager != null) {
+                    for (Pair<String, Integer> info : notificationsToCancel) {
+                        notificationManager.cancelAsUser(info.first, info.second, UserHandle.ALL);
+                    }
+                }
+            }
         }
     }
 
@@ -294,7 +391,15 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
                             }
                         });
 
-        android.content.res.Resources resources = mContext.getResources();
+        android.content.res.Resources resources;
+        try {
+            Context resourceContext = mContext.createPackageContext("com.android.tv.resources", 0);
+            resources = resourceContext.getResources();
+        } catch (PackageManager.NameNotFoundException e) {
+            Slogf.e(TAG, "Failed to load TV resources package. Service cannot start.", e);
+            return; // Abort init gracefully rather than crashing the System Server
+        }
+
         int uidIoUsageSummaryTopCount =
                 resources.getInteger(R.integer.config_tvWatchdogUidIoUsageSummaryTopCount);
         int ioUsageSummaryMinSystemTotalWrittenBytes =
@@ -332,10 +437,13 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         syncDisabledUserPackages();
 
         mWatchdogDaemonHelper.addOnConnectionChangeListener(this::onDaemonConnectionChange);
-        mServiceHandler.post(mWatchdogDaemonHelper::connect);
     }
 
     void release() {
+        if (mSettingsObserver != null) {
+            mContext.getContentResolver().unregisterContentObserver(mSettingsObserver);
+            mSettingsObserver = null;
+        }
         if (mBroadcastReceiver != null) {
             mContext.unregisterReceiver(mBroadcastReceiver);
             mBroadcastReceiver = null;

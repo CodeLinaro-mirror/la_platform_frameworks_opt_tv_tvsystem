@@ -177,6 +177,26 @@ public class TvWatchdogServiceTest {
     }
 
     @Test
+    public void testWatchdogEnabledStateChange_toDisabled() {
+        mTvWatchdogService.mIsUserEnabled = true;
+
+        mTvWatchdogService.onWatchdogEnabledStateChanged(false);
+
+        verify(mMockCarWatchdogDaemonHelper).disconnect();
+        assertThat(mTvWatchdogService.mIsUserEnabled).isFalse();
+    }
+
+    @Test
+    public void testWatchdogEnabledStateChange_toEnabled() {
+        mTvWatchdogService.mIsUserEnabled = false;
+
+        mTvWatchdogService.onWatchdogEnabledStateChanged(true);
+
+        verify(mMockCarWatchdogDaemonHelper).connect();
+        assertThat(mTvWatchdogService.mIsUserEnabled).isTrue();
+    }
+
+    @Test
     public void testDisplayStateChange_toOff() {
         mTvWatchdogService.onStart();
         TestUtils.flushLoopers(mTestLooperManager);

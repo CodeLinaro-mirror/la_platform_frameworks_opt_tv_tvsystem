@@ -24,6 +24,16 @@ import android.provider.Settings;
  * @hide
  */
 public final class TvWatchdogSettings {
+    /** Global settings, containing system preferences that apply to all users. */
+    public static final class Global extends Settings.NameValueTable {
+        /**
+         * A boolean indicating whether the TV Watchdog eMMC protection is enabled globally.
+         * 1 = Enabled (Default), 0 = Disabled.
+         */
+        public static final String KEY_TV_WATCHDOG_ENABLED =
+                "android.tv.KEY_TV_WATCHDOG_ENABLED";
+    }
+
     /** Secure settings, containing system preferences that applications can read. */
     public static final class Secure extends Settings.NameValueTable {
         /**
