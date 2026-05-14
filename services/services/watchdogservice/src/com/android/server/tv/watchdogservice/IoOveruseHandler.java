@@ -1155,10 +1155,10 @@ public class IoOveruseHandler {
      * Asynchronously fetches today's I/O usage stats for all packages collected during the previous
      * boot and sends them to the CarWatchdog daemon.
      */
-    public void asyncFetchTodayIoUsageStats() {
+    public void asyncSendTodayIoUsageStatsToDaemon() {
         mServiceHandler.post(
                 () -> {
-                    Trace.beginSection("IoOveruseHandler.asyncFetchTodayIoUsageStats");
+                    Trace.beginSection("IoOveruseHandler.asyncSendTodayIoUsageStatsToDaemon");
                     List<UserPackageIoUsageStats> todayIoUsageStats = getTodayIoUsageStats();
                     try {
                         mCarWatchdogDaemonHelper.onTodayIoUsageStatsFetched(todayIoUsageStats);

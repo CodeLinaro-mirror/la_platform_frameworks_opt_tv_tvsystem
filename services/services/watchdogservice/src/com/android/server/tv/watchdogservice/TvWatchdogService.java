@@ -990,7 +990,7 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
         public void requestTodayIoUsageStats() {
             TvWatchdogService s = getService();
             if (s != null && s.mIoOveruseHandler != null) {
-                s.mIoOveruseHandler.asyncFetchTodayIoUsageStats();
+                s.mIoOveruseHandler.asyncSendTodayIoUsageStatsToDaemon();
             }
         }
     }
