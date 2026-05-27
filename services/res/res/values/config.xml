@@ -36,11 +36,11 @@ for different hardware and product builds.  Do not translate. -->
 
     <!-- The number of days past until the current day considered by TV watchdog to
          attribute recurring overuse to a package. -->
-    <integer name="config_tvWatchdogRecurringOverusePeriodInDays">30</integer>
+    <integer name="config_tvWatchdogRecurringOverusePeriodInDays">7</integer>
 
     <!-- The number of overuses a package has to exceed for TV watchdog to attribute
          recurring overuse. Allow many recurring overuses (effectively disabling kill logic). -->
-    <integer name="config_tvWatchdogRecurringOveruseTimes">100</integer>
+    <integer name="config_tvWatchdogRecurringOveruseTimes">2</integer>
 
     <!-- Known certs to read private sensor. It's for TVTS tests. -->
     <string-array name="config_readPrivateSensorsKnownSigners" translatable="false">
