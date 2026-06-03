@@ -44,7 +44,6 @@ import com.android.server.utils.Slogf;
 import com.android.tv.resources.R;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
@@ -352,16 +351,25 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
             return false;
         }
 
+        Context resourceContext;
+        try {
+            resourceContext = mContext.createPackageContext("com.android.tv.resources", 0);
+        } catch (PackageManager.NameNotFoundException e) {
+            Slogf.e(TAG, "Failed to load TV resources package", e);
+            return false;
+        }
+
         final String channelName =
-                mContext.getString(R.string.tv_watchdog_notification_channel_name);
+                resourceContext.getString(R.string.tv_watchdog_notification_channel_name);
         mNotificationManager.createNotificationChannel(
                 new NotificationChannel(
                         NOTIFICATION_CHANNEL_ID,
                         channelName,
                         NotificationManager.IMPORTANCE_DEFAULT));
 
-        String title = mContext.getString(R.string.tv_watchdog_notification_title);
-        String content = mContext.getString(R.string.tv_watchdog_notification_content, packageName);
+        String title = resourceContext.getString(R.string.tv_watchdog_notification_title);
+        String content =
+                resourceContext.getString(R.string.tv_watchdog_notification_content, packageName);
 
         Intent deleteIntent = new Intent(ACTION_NOTIFICATION_DISMISSED);
         deleteIntent.setPackage(mContext.getPackageName());
