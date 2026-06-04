@@ -17,6 +17,7 @@
 package com.android.tv.tvservices.client.watchdog;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
 import android.media.tv.flags.Flags;
@@ -26,9 +27,8 @@ import com.android.internal.util.AnnotationValidations;
 
 /**
  * Disk I/O overuse stats for a package.
- *
- * @hide
  */
+@Hide
 @FlaggedApi(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION)
 public final class IoOveruseStats implements Parcelable {
     /** Start time of the time period, in epoch seconds. */
@@ -178,7 +178,7 @@ public final class IoOveruseStats implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @SuppressWarnings({"unchecked", "RedundantCast"})
     /* package-private */ IoOveruseStats(@NonNull android.os.Parcel in) {
         // You can override field unparcelling by defining methods like:
@@ -219,9 +219,8 @@ public final class IoOveruseStats implements Parcelable {
 
     /**
      * A builder for {@link IoOveruseStats}
-     *
-     * @hide
      */
+    @Hide
     @SuppressWarnings("WeakerAccess")
     public static final class Builder {
 

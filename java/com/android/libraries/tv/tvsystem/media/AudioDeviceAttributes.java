@@ -16,6 +16,7 @@
 
 package com.android.libraries.tv.tvsystem.media;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.SystemApi;
@@ -50,7 +51,7 @@ public final class AudioDeviceAttributes {
      */
     public static final int ROLE_OUTPUT = AudioPort.ROLE_SINK;
 
-    /** @hide */
+    @Hide
     @IntDef(flag = false, prefix = "ROLE_", value = {
             ROLE_INPUT, ROLE_OUTPUT }
     )
@@ -155,7 +156,7 @@ public final class AudioDeviceAttributes {
                 && mAddress.equals(that.mAddress));
     }
 
-    /** @hide */
+    @Hide
     public static String roleToString(@AudioDeviceAttributes.Role int role) {
         return (role == ROLE_OUTPUT ? "output" : "input");
     }

@@ -17,6 +17,7 @@
 package com.android.tv.tvservices.client.watchdog;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -33,9 +34,8 @@ import java.util.Map;
 
 /**
  * Resource overuse configuration for a component.
- *
- * @hide
  */
+@Hide
 @FlaggedApi(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION)
 public final class ResourceOveruseConfiguration implements Parcelable {
     /** System component. */
@@ -103,14 +103,14 @@ public final class ResourceOveruseConfiguration implements Parcelable {
      */
     private @Nullable IoOveruseConfiguration mIoOveruseConfiguration = null;
 
-    /** @hide */
+    @Hide
     @IntDef(
             prefix = "COMPONENT_TYPE_",
             value = {COMPONENT_TYPE_SYSTEM, COMPONENT_TYPE_VENDOR, COMPONENT_TYPE_THIRD_PARTY})
     @Retention(RetentionPolicy.SOURCE)
     public @interface ComponentType {}
 
-    /** @hide */
+    @Hide
     public static String componentTypeToString(@ComponentType int value) {
         switch (value) {
             case COMPONENT_TYPE_SYSTEM:
@@ -124,7 +124,7 @@ public final class ResourceOveruseConfiguration implements Parcelable {
         }
     }
 
-    /** @hide */
+    @Hide
     @StringDef(
             prefix = "APPLICATION_CATEGORY_TYPE_",
             value = {APPLICATION_CATEGORY_TYPE_MAPS, APPLICATION_CATEGORY_TYPE_MEDIA})
@@ -259,7 +259,7 @@ public final class ResourceOveruseConfiguration implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @SuppressWarnings({"unchecked", "RedundantCast"})
     /* package-private */ ResourceOveruseConfiguration(@NonNull android.os.Parcel in) {
         byte flg = in.readByte();

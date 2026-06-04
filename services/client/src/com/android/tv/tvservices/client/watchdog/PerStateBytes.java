@@ -17,14 +17,14 @@
 package com.android.tv.tvservices.client.watchdog;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.media.tv.flags.Flags;
 import android.os.Parcelable;
 
 /**
  * Number of bytes attributed to each application or system state.
- *
- * @hide
  */
+@Hide
 @FlaggedApi(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION)
 public final class PerStateBytes implements Parcelable {
     /** Number of bytes attributed to the application foreground mode. */
@@ -90,7 +90,7 @@ public final class PerStateBytes implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @SuppressWarnings({"unchecked", "RedundantCast"})
     /* package-private */ PerStateBytes(@android.annotation.NonNull android.os.Parcel in) {
         long foregroundModeBytes = in.readLong();

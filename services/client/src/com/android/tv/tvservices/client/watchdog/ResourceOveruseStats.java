@@ -17,6 +17,7 @@
 package com.android.tv.tvservices.client.watchdog;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.media.tv.flags.Flags;
@@ -27,9 +28,8 @@ import com.android.internal.util.AnnotationValidations;
 
 /**
  * Resource overuse stats for a package.
- *
- * @hide
  */
+@Hide
 @FlaggedApi(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION)
 public final class ResourceOveruseStats implements Parcelable {
     /**
@@ -116,7 +116,7 @@ public final class ResourceOveruseStats implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @SuppressWarnings({"unchecked", "RedundantCast"})
     /* package-private */ ResourceOveruseStats(@NonNull android.os.Parcel in) {
         byte flg = in.readByte();
@@ -149,9 +149,8 @@ public final class ResourceOveruseStats implements Parcelable {
 
     /**
      * A builder for {@link ResourceOveruseStats}
-     *
-     * @hide
      */
+    @Hide
     @SuppressWarnings("WeakerAccess")
     public static final class Builder {
 

@@ -16,6 +16,7 @@
 
 package com.android.libraries.tv.tvsystem.display;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 
 import java.lang.annotation.Retention;
@@ -28,7 +29,8 @@ import java.util.Objects;
  * product information about the intermediate device.
  */
 public final class DeviceProductInfo {
-    /** @hide */
+
+    @Hide
     @IntDef(prefix = {"CONNECTION_TO_SINK_"}, value = {
             CONNECTION_TO_SINK_UNKNOWN,
             CONNECTION_TO_SINK_BUILT_IN,
@@ -76,7 +78,7 @@ public final class DeviceProductInfo {
         this.mConnectionToSinkType = CONNECTION_TO_SINK_UNKNOWN;
     }
 
-    /** @hide */
+    @Hide
     public DeviceProductInfo(
             String name,
             String manufacturerPnpId,

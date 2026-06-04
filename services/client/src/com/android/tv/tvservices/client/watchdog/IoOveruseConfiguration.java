@@ -17,6 +17,7 @@
 package com.android.tv.tvservices.client.watchdog;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.media.tv.flags.Flags;
 import android.os.Parcelable;
@@ -28,9 +29,8 @@ import java.util.Map;
 
 /**
  * Disk I/O overuse configuration for a component.
- *
- * @hide
  */
+@Hide
 @FlaggedApi(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION)
 public final class IoOveruseConfiguration implements Parcelable {
     /**
@@ -170,7 +170,7 @@ public final class IoOveruseConfiguration implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @SuppressWarnings({"unchecked", "RedundantCast"})
     /* package-private */ IoOveruseConfiguration(@NonNull android.os.Parcel in) {
         PerStateBytes componentLevelThresholds =

@@ -17,6 +17,7 @@
 package com.android.tv.tvservices.client.watchdog;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.UserIdInt;
 import android.media.tv.flags.Flags;
@@ -26,9 +27,8 @@ import com.android.internal.util.AnnotationValidations;
 
 /**
  * Killable state for a package.
- *
- * @hide
  */
+@Hide
 @FlaggedApi(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION)
 public final class PackageKillableState implements Parcelable {
     /** A package is killable. */
@@ -49,14 +49,14 @@ public final class PackageKillableState implements Parcelable {
     /** Killable state of the user's package. */
     private @KillableState int mKillableState;
 
-    /** @hide */
+    @Hide
     @android.annotation.IntDef(
             prefix = "KILLABLE_STATE_",
             value = {KILLABLE_STATE_YES, KILLABLE_STATE_NO, KILLABLE_STATE_NEVER})
     @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.SOURCE)
     public @interface KillableState {}
 
-    /** @hide */
+    @Hide
     public static String killableStateToString(@KillableState int value) {
         switch (value) {
             case KILLABLE_STATE_YES:
@@ -76,8 +76,8 @@ public final class PackageKillableState implements Parcelable {
      * @param packageName Name of the package.
      * @param userId Id of the user.
      * @param killableState Killable state of the user's package.
-     * @hide
      */
+    @Hide
     public PackageKillableState(
             @NonNull String packageName, @UserIdInt int userId, @KillableState int killableState) {
         this.mPackageName = packageName;
@@ -146,7 +146,7 @@ public final class PackageKillableState implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @SuppressWarnings({"unchecked", "RedundantCast"})
     /* package-private */ PackageKillableState(@NonNull android.os.Parcel in) {
         String packageName = in.readString();

@@ -15,12 +15,13 @@
  */
 
 package com.android.tv.tvservices.client.watchdog;
+import android.annotation.Hide;
+
 
 /**
  * Permissions to use the TV watchdog.
- *
- * @hide
  */
+@Hide
 public final class Permission {
 
     public static final String CONTROL_TV_WATCHDOG_CONFIG =

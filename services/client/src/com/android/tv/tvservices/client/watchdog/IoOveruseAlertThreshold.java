@@ -17,6 +17,7 @@
 package com.android.tv.tvservices.client.watchdog;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
 import android.annotation.SuppressLint;
@@ -25,9 +26,8 @@ import android.os.Parcelable;
 
 /**
  * System-wide disk I/O overuse alert threshold.
- *
- * @hide
  */
+@Hide
 @FlaggedApi(Flags.FLAG_ENABLE_TV_WATCHDOG_EMMC_PROTECTION)
 public final class IoOveruseAlertThreshold implements Parcelable {
     /**
@@ -53,8 +53,8 @@ public final class IoOveruseAlertThreshold implements Parcelable {
      * @param writtenBytesPerSecond Alert I/O overuse on reaching the written bytes/second over
      *     {@link #mDurationInSeconds}.
      *     <p>Must provide non-zero bytes.
-     * @hide
      */
+    @Hide
     public IoOveruseAlertThreshold(long durationInSeconds, long writtenBytesPerSecond) {
         this.mDurationInSeconds = durationInSeconds;
         this.mWrittenBytesPerSecond = writtenBytesPerSecond;
@@ -100,7 +100,7 @@ public final class IoOveruseAlertThreshold implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @SuppressWarnings({"unchecked", "RedundantCast"})
     /* package-private */ IoOveruseAlertThreshold(@NonNull android.os.Parcel in) {
         long durationInSeconds = in.readLong();
