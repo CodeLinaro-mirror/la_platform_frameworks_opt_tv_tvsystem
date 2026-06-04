@@ -72,7 +72,9 @@ import com.android.server.utils.Slogf;
 import com.android.tv.resources.R;
 import com.android.tv.tvservices.client.watchdog.IResourceOveruseListener;
 import com.android.tv.tvservices.client.watchdog.ITvWatchdogService;
+import com.android.tv.tvservices.client.watchdog.IoOveruseConfiguration;
 import com.android.tv.tvservices.client.watchdog.PackageKillableState;
+import com.android.tv.tvservices.client.watchdog.PerStateBytes;
 import com.android.tv.tvservices.client.watchdog.ResourceOveruseConfiguration;
 import com.android.tv.tvservices.client.watchdog.ResourceOveruseStats;
 
@@ -1225,6 +1227,239 @@ public class TvWatchdogService extends SystemService implements TvWatchdogHelper
             if (service == null || service.mIoOveruseHandler == null)
                 return Collections.emptyList();
             return service.mIoOveruseHandler.getResourceOveruseConfigurations(resourceOveruseFlag);
+        }
+
+        @Override
+        public void onShellCommand(
+                @Nullable FileDescriptor in,
+                @Nullable FileDescriptor out,
+                @Nullable FileDescriptor err,
+                @NonNull String[] args,
+                @Nullable android.os.ShellCallback callback,
+                @NonNull android.os.ResultReceiver resultReceiver) {
+            TvWatchdogService service = mServiceRef.get();
+            if (service != null) {
+                int callingUid = Binder.getCallingUid();
+                if (callingUid != android.os.Process.SHELL_UID
+                        && callingUid != android.os.Process.ROOT_UID) {
+                    service.mContext.enforceCallingOrSelfPermission(
+                            PERMISSION_CONTROL_TV_WATCHDOG_CONFIG, "onShellCommand");
+                }
+            }
+            new TvWatchdogShellCommand(mServiceRef.get())
+                    .exec(this, in, out, err, args, callback, resultReceiver);
+        }
+    }
+
+    static class TvWatchdogShellCommand extends android.os.ShellCommand {
+        private final TvWatchdogService mService;
+
+        TvWatchdogShellCommand(TvWatchdogService service) {
+            mService = service;
+        }
+
+        @Override
+        public int onCommand(String cmd) {
+            if (cmd == null) {
+                return handleDefaultCommands(cmd);
+            }
+            if (mService == null) {
+                return -1;
+            }
+            PrintWriter pw = getOutPrintWriter();
+            final long identity = Binder.clearCallingIdentity();
+            try {
+                return switch (cmd) {
+                    case "watchdog-resource-overuse-kill" -> {
+                        performResourceOveruseKill(pw);
+                        yield 0;
+                    }
+                    case "watchdog-io-set-3p-foreground-bytes" -> {
+                        setWatchdogIoThirdPartyForegroundBytes(pw);
+                        yield 0;
+                    }
+                    case "watchdog-io-get-3p-foreground-bytes" -> {
+                        getWatchdogIoThirdPartyForegroundBytes(pw);
+                        yield 0;
+                    }
+                    case "watchdog-inject-power-state" -> {
+                        setWatchdogPowerState(pw);
+                        yield 0;
+                    }
+                    case "watchdog-inject-ux-state" -> {
+                        setWatchdogUxState(pw);
+                        yield 0;
+                    }
+                    default -> handleDefaultCommands(cmd);
+                };
+            } catch (Exception e) {
+                pw.println("Error: " + e);
+                return -1;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+
+        @Override
+        public void onHelp() {
+            PrintWriter pw = getOutPrintWriter();
+            pw.println("TvWatchdogService commands:");
+            pw.println("  help");
+            pw.println("    Print this help text.");
+            pw.println("  watchdog-resource-overuse-kill <packageName> [--user <userId>]");
+            pw.println("  watchdog-io-set-3p-foreground-bytes <bytes>");
+            pw.println("  watchdog-io-get-3p-foreground-bytes");
+            pw.println("  watchdog-inject-power-state <shutdown-prepare|shutdown-enter>");
+            pw.println(
+                    "  watchdog-inject-ux-state <no-distraction|user-notification|no-interaction>");
+        }
+
+        private void performResourceOveruseKill(PrintWriter writer) {
+            if (mService.mIoOveruseHandler == null) {
+                writer.println("TV Watchdog Service is disabled or initializing.");
+                return;
+            }
+            String packageName = getNextArgRequired();
+            int userId = android.app.ActivityManager.getCurrentUser();
+            String opt = getNextArg();
+            if ("--user".equals(opt)) {
+                userId = Integer.parseInt(getNextArgRequired());
+            }
+
+            boolean isKilled =
+                    mService.mIoOveruseHandler.disablePackageForUser(packageName, userId);
+            if (isKilled) {
+                writer.printf(
+                        "Successfully killed package '%s' for user %d\n", packageName, userId);
+            } else {
+                writer.printf("Failed to kill package '%s' for user %d\n", packageName, userId);
+            }
+        }
+
+        private void setWatchdogIoThirdPartyForegroundBytes(PrintWriter writer) {
+            if (mService.mIoOveruseHandler == null) {
+                writer.println("TV Watchdog Service is disabled or initializing.");
+                return;
+            }
+            String bytesStr = getNextArgRequired();
+            try {
+                long newForegroundModeBytes = Long.parseLong(bytesStr);
+                int flag = IoOveruseHandler.FLAG_RESOURCE_OVERUSE_IO;
+                List<ResourceOveruseConfiguration> configs =
+                        mService.mIoOveruseHandler.getResourceOveruseConfigurations(flag);
+                ResourceOveruseConfiguration thirdPartyConfig = null;
+                for (ResourceOveruseConfiguration config : configs) {
+                    if (config.getComponentType()
+                            == ResourceOveruseConfiguration.COMPONENT_TYPE_THIRD_PARTY) {
+                        thirdPartyConfig = config;
+                        break;
+                    }
+                }
+                if (thirdPartyConfig == null) {
+                    writer.println("Failed to get third-party resource overuse configurations.");
+                    return;
+                }
+
+                IoOveruseConfiguration ioConfig = thirdPartyConfig.getIoOveruseConfiguration();
+                PerStateBytes thresholds = ioConfig.getComponentLevelThresholds();
+
+                ResourceOveruseConfiguration newConfiguration =
+                        new ResourceOveruseConfiguration.Builder(
+                                        thirdPartyConfig.getComponentType(),
+                                        thirdPartyConfig.getSafeToKillPackages(),
+                                        thirdPartyConfig.getVendorPackagePrefixes(),
+                                        thirdPartyConfig.getPackagesToAppCategoryTypes())
+                                .setIoOveruseConfiguration(
+                                        new IoOveruseConfiguration.Builder(
+                                                        new PerStateBytes(
+                                                                newForegroundModeBytes,
+                                                                thresholds.getBackgroundModeBytes(),
+                                                                thresholds.getGarageModeBytes()),
+                                                        ioConfig.getPackageSpecificThresholds(),
+                                                        ioConfig.getAppCategorySpecificThresholds(),
+                                                        ioConfig.getSystemWideThresholds())
+                                                .build())
+                                .build();
+
+                int result =
+                        mService.mIoOveruseHandler.setResourceOveruseConfigurations(
+                                Collections.singletonList(newConfiguration), flag);
+                if (result == IoOveruseHandler.RETURN_CODE_SUCCESS) {
+                    writer.printf(
+                            "Successfully set third-party I/O overuse foreground threshold. {"
+                                    + " foregroundModeBytes = %d } \n",
+                            newForegroundModeBytes);
+                } else {
+                    writer.println("Failed to set third-party I/O overuse foreground threshold.");
+                }
+            } catch (Exception e) {
+                writer.println(
+                        "Failed to set third-party I/O overuse foreground threshold: "
+                                + e.getMessage());
+            }
+        }
+
+        private void getWatchdogIoThirdPartyForegroundBytes(PrintWriter writer) {
+            if (mService.mIoOveruseHandler == null) {
+                writer.println("TV Watchdog Service is disabled or initializing.");
+                return;
+            }
+            try {
+                int flag = IoOveruseHandler.FLAG_RESOURCE_OVERUSE_IO;
+                List<ResourceOveruseConfiguration> configs =
+                        mService.mIoOveruseHandler.getResourceOveruseConfigurations(flag);
+                for (ResourceOveruseConfiguration config : configs) {
+                    if (config.getComponentType()
+                            == ResourceOveruseConfiguration.COMPONENT_TYPE_THIRD_PARTY) {
+                        long foregroundBytes =
+                                config.getIoOveruseConfiguration()
+                                        .getComponentLevelThresholds()
+                                        .getForegroundModeBytes();
+                        writer.printf("foregroundModeBytes = %d \n", foregroundBytes);
+                        return;
+                    }
+                }
+                writer.println("Failed to get third-party I/O overuse foreground threshold.");
+            } catch (Exception e) {
+                writer.println("Failed to get third-party I/O overuse foreground threshold.");
+            }
+        }
+
+        private void setWatchdogPowerState(PrintWriter writer) {
+            String powerState = getNextArgRequired();
+            if ("shutdown-prepare".equals(powerState)) {
+                mService.onPowerState(PowerCycle.POWER_CYCLE_SHUTDOWN_PREPARE);
+            } else if ("shutdown-enter".equals(powerState)) {
+                mService.onPowerState(PowerCycle.POWER_CYCLE_SHUTDOWN_ENTER);
+            } else {
+                writer.printf(
+                        "Invalid power state received (%s). Valid arguments: \"shutdown-prepare\" |"
+                                + " \"shutdown-enter\"\n",
+                        powerState);
+            }
+        }
+
+        private void setWatchdogUxState(PrintWriter writer) {
+            if (mService.mIoOveruseHandler == null) {
+                writer.println("TV Watchdog Service is disabled or initializing.");
+                return;
+            }
+            String uxState = getNextArgRequired();
+            if ("no-distraction".equals(uxState)) {
+                mService.mIoOveruseHandler.processUxStateChange(
+                        IoOveruseHandler.UX_STATE_NO_DISTRACTION);
+            } else if ("user-notification".equals(uxState)) {
+                mService.mIoOveruseHandler.processUxStateChange(
+                        IoOveruseHandler.UX_STATE_USER_NOTIFICATION);
+            } else if ("no-interaction".equals(uxState)) {
+                mService.mIoOveruseHandler.processUxStateChange(
+                        IoOveruseHandler.UX_STATE_NO_INTERACTION);
+            } else {
+                writer.printf(
+                        "Invalid ux state received (%s). Valid arguments: \"no-distraction\" |"
+                                + " \"user-notification\" | \"no-interaction\"\n",
+                        uxState);
+            }
         }
     }
 
