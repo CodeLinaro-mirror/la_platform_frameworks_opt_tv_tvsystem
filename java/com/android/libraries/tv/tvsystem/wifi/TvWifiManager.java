@@ -30,8 +30,6 @@ import java.util.concurrent.Executor;
 
 /**
  * Provides access to APIs in {@link WifiManager} that are otherwise @hidden.
- *
- * @hide
  */
 @SystemApi
 public final class TvWifiManager {
