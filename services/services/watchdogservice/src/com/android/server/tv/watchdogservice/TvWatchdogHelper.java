@@ -387,6 +387,7 @@ public class TvWatchdogHelper implements IoOveruseHandler.IoOveruseHelper {
                         .setContentText(content)
                         .setSmallIcon(com.android.internal.R.drawable.stat_sys_warning)
                         .setDeleteIntent(deletePendingIntent)
+                        .extend(new Notification.TvExtender())
                         .build();
         try {
             mNotificationManager.notifyAsUser(

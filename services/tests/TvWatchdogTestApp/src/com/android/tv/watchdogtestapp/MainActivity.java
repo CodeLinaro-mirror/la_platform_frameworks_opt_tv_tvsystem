@@ -30,7 +30,7 @@ import java.io.IOException;
 
 public class MainActivity extends Activity {
     private static final String TAG = "TvWatchdogTestApp";
-    private static final int TARGET_MB = 3584; // 3.5 GiB
+    private static final int TARGET_MB = 200; // 200 MB
     private static final int BUFFER_SIZE = 1024 * 1024; // 1 MB
 
     private TextView mStatusText;
