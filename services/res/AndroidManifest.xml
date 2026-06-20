@@ -21,13 +21,13 @@
      <p>Not for use by third-party applications.</p>
      @hide -->
     <permission android:name="com.android.tv.permission.COLLECT_TV_WATCHDOG_METRICS"
-        android:protectionLevel="signature|privileged" />
+        android:protectionLevel="signature|privileged|development" />
 
     <!-- Permission required to control configuration for TV Watchdog Metrics
      <p>Not for use by third-party applications.</p>
      @hide -->
     <permission android:name="com.android.tv.permission.CONTROL_TV_WATCHDOG_CONFIG"
-        android:protectionLevel="signature|privileged" />
+        android:protectionLevel="signature|privileged|development" />
 
     <!-- Permission required to read private sensors for TV
      <p>Not for use by third-party applications.</p>
