@@ -220,6 +220,9 @@ public class IoOveruseHandlerTest {
 
     @Test
     public void testWakeLockAcquisitionAndDebouncing() throws Exception {
+        mIoOveruseHandler = org.mockito.Mockito.spy(mIoOveruseHandler);
+        org.mockito.Mockito.doReturn(true).when(mIoOveruseHandler).isEnforceAppDisablement();
+
         triggerOveruse(5);
         mTestableLooper.processAllMessages();
 
@@ -305,5 +308,31 @@ public class IoOveruseHandlerTest {
         } finally {
             mainHandlerField.set(mIoOveruseHandler, mTestHandler);
         }
+    }
+
+    @Test
+    public void testEnforcementMode_enforcesDisablement() throws Exception {
+        mIoOveruseHandler = spy(mIoOveruseHandler);
+        doReturn(true).when(mIoOveruseHandler).isEnforceAppDisablement();
+
+        triggerOveruse(5);
+        mTestableLooper.processAllMessages();
+
+        verify(mMockIoOveruseHelper, atLeastOnce())
+                .setApplicationEnabledSettingForUser(
+                        anyString(), anyInt(), anyInt(), anyInt(), anyString());
+    }
+
+    @Test
+    public void testMonitoringMode_bypassesDisablement() throws Exception {
+        mIoOveruseHandler = spy(mIoOveruseHandler);
+        doReturn(false).when(mIoOveruseHandler).isEnforceAppDisablement();
+
+        triggerOveruse(5);
+        mTestableLooper.processAllMessages();
+
+        verify(mMockIoOveruseHelper, never())
+                .setApplicationEnabledSettingForUser(
+                        anyString(), anyInt(), anyInt(), anyInt(), anyString());
     }
 }

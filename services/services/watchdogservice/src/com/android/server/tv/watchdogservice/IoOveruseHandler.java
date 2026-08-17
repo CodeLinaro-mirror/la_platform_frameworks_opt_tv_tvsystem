@@ -142,6 +142,13 @@ public class IoOveruseHandler {
     public static final String PACKAGES_DISABLED_ON_RESOURCE_OVERUSE_SEPARATOR = ";";
     public static final long MAX_DAEMON_CONNECTION_WAIT_TIME_MILLS = 3_000;
 
+    // Monitor-Only Mode: Keep false for V1 soak to bypass app disablement and process kills
+    // TODO(b/335423167): Legal requires monitor-only mode for V1.
+    @com.android.internal.annotations.VisibleForTesting
+    boolean isEnforceAppDisablement() {
+        return android.os.SystemProperties.getBoolean("persist.tv.watchdog.enforce", false);
+    }
+
     private static final long WAKELOCK_TIMEOUT_MILLIS = 5000L;
 
     private static final String METADATA_FILENAME = "metadata.json";
@@ -1094,7 +1101,9 @@ public class IoOveruseHandler {
                 if (usage.ioUsage.getNotForgivenOveruses() > mRecurringOveruseTimes) {
                     String id = usage.getUniqueId();
                     mActionableUserPackages.add(id);
-                    mUserNotifiablePackages.add(id);
+                    if (isEnforceAppDisablement()) {
+                        mUserNotifiablePackages.add(id);
+                    }
                     usage.ioUsage.forgiveOveruses();
                 }
             }
@@ -1295,26 +1304,36 @@ public class IoOveruseHandler {
                         // COMPONENT_ENABLED_STATE_DEFAULT or other non-disabled states.
                     }
                 }
-                mIoOveruseHelper.setApplicationEnabledSettingForUser(
-                        packageName,
-                        COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
-                        /* flags= */ 0,
-                        userId,
-                        mContext.getPackageName());
-                synchronized (mLock) {
-                    ArraySet<String> disabledPackages = mDisabledUserPackagesByUserId.get(userId);
-                    if (disabledPackages == null) {
-                        disabledPackages = new ArraySet<>(1);
+                if (isEnforceAppDisablement()) {
+                    mIoOveruseHelper.setApplicationEnabledSettingForUser(
+                            packageName,
+                            COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
+                            /* flags= */ 0,
+                            userId,
+                            mContext.getPackageName());
+                    synchronized (mLock) {
+                        ArraySet<String> disabledPackages =
+                                mDisabledUserPackagesByUserId.get(userId);
+                        if (disabledPackages == null) {
+                            disabledPackages = new ArraySet<>(1);
+                        }
+                        disabledPackages.add(packageName);
+                        mDisabledUserPackagesByUserId.put(userId, disabledPackages);
+                        mIoOveruseHelper.onPackageDisabledLocked(packageName, userId);
                     }
-                    disabledPackages.add(packageName);
-                    mDisabledUserPackagesByUserId.put(userId, disabledPackages);
-                    mIoOveruseHelper.onPackageDisabledLocked(packageName, userId);
+                    Slogf.i(
+                            TAG,
+                            "Disabled package '%s' on user %d until used due to resource overuse",
+                            packageName,
+                            userId);
+                } else {
+                    Slogf.i(
+                            TAG,
+                            "Monitor-Only Mode: Bypassed disablement for I/O overuse on package"
+                                    + " '%s' (user %d)",
+                            packageName,
+                            userId);
                 }
-                Slogf.i(
-                        TAG,
-                        "Disabled package '%s' on user %d until used due to resource overuse",
-                        packageName,
-                        userId);
             } catch (Exception e) {
                 Slogf.e(
                         TAG,
@@ -2093,6 +2112,7 @@ public class IoOveruseHandler {
                         thresholdBytes.garageModeBytes,
                         usage.ioUsage.getTotalTimesKilled(),
                         isPackageDisabled);
+                // In Monitor-Only mode, we still register the event as a "kill" to emit telemetry.
                 isKilled |= isPackageDisabled;
             }
             if (isKilled) {
@@ -2110,7 +2130,11 @@ public class IoOveruseHandler {
         int currentUserId = ActivityManager.getCurrentUser();
         List<String> packages = new ArrayList<>();
         synchronized (mLock) {
-            if (!mIsWatchdogEnabled || mCurrentUxState == UX_STATE_NO_DISTRACTION) {
+            if (!mIsWatchdogEnabled || !isEnforceAppDisablement()) {
+                mUserNotifiablePackages.clear();
+                return;
+            }
+            if (mCurrentUxState == UX_STATE_NO_DISTRACTION) {
                 return;
             }
             for (int i = mUserNotifiablePackages.size() - 1; i >= 0; i--) {
