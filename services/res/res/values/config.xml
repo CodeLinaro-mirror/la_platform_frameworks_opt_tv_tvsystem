@@ -26,8 +26,9 @@ for different hardware and product builds.  Do not translate. -->
     <integer name="config_tvWatchdogUidIoUsageSummaryTopCount">20</integer>
 
     <!-- The minimum number of total bytes written to disk by the system required to
-         report the stats on TV watchdog I/O usage summary atom pull. Currently 1 GiB. -->
-    <integer name="config_tvWatchdogIoUsageSummaryMinSystemTotalWrittenBytes">1073741824</integer>
+         report the stats on TV watchdog I/O usage summary atom pull.
+         Lowered to 100 MiB (104857600) to collect baseline Dogfood analytics. -->
+    <integer name="config_tvWatchdogIoUsageSummaryMinSystemTotalWrittenBytes">104857600</integer>
 
     <!-- The number of days past until the current day considered by TV watchdog to
          reset the killable state of a package back to KILLABLE_STATE_YES if the package
